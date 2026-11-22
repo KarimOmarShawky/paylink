@@ -1,0 +1,8 @@
+# Prompt Log
+
+| Date | Author | Stage | Tool and model | Prompt | Summary of answer | Verdict (accepted/fixed/rejected) and why |
+|---|---|---|---|---|---|---|
+| 2026-11-22 | Karim | Setup | Instinct assistant | Walk me step by step through Phase 1: set up GitHub and Docker and give me a prompt for each step | Step-by-step plan: private repo, clone, folder structure, prompt log, then Docker and NestJS | Accepted: steps were clear and matched the brief |
+| 2026-11-22 | Karim | Implementation | Instinct assistant | Give me the commands to create the NestJS skeleton for PayLink on a feature branch | git checkout -b feat/nest-skeleton, npx @nestjs/cli new api, plus advice on the setup questions (CJS with Jest, skip extras) | Accepted: lint, build and test passed |
+| 2026-11-22 | Karim | Implementation | Instinct assistant | Add a GET /health endpoint and a unit test for it | HealthController returning { status: 'ok' } and a plain unit test that created the controller with new | Fixed: the test failed with "Must use import to load ES Module" (Jest and Nest 12 ESM). I asked again with the error and the jest config. The fix was to write the test with Test.createTestingModule like the scaffold test. Better prompt: include the error output and the jest.config.ts |
+| 2026-11-22 | Karim | Implementation | Instinct assistant | Commit the skeleton and push it | git add ., commit and push commands, with no .gitignore | Fixed: node_modules and the build cache were committed. I noticed it myself, added .gitignore, ran git reset --soft main and recommitted clean. Better prompt: ask for the .gitignore as part of the skeleton step |
