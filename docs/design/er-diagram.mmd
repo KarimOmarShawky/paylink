@@ -1,0 +1,252 @@
+erDiagram
+    ACCOUNT ||--|| WALLET : owns
+    ACCOUNT ||--o{ PAYMENT : initiates
+    ACCOUNT ||--o{ BILL_INQUIRY : requests
+
+    WALLET ||--o{ LEDGER_ENTRY : tracks
+    WALLET ||--o{ PAYMENT_HOLD : reserves
+
+    BILLER ||--o{ SERVICE : offers
+    BILLER ||--o{ SETTLEMENT_FILE : submits
+    BILLER ||--o{ RECONCILIATION_REPORT : evaluated_in
+
+    SERVICE ||--o{ INPUT_FIELD : requires
+    SERVICE ||--o{ BILL_INQUIRY : queried_for
+    SERVICE ||--o{ PAYMENT : processed_for
+    SERVICE ||--o{ FEE_RULE : priced_by
+
+    BILL_INQUIRY |o--o{ PAYMENT : precedes
+
+    PAYMENT ||--o{ PAYMENT_HOLD : creates
+    PAYMENT ||--o{ LEDGER_ENTRY : posts
+    PAYMENT ||--o{ PAYMENT_STATUS_HISTORY : transitions
+    PAYMENT ||--o{ PAYMENT_RETRY_ATTEMPT : retries
+    PAYMENT ||--o{ RECONCILIATION_DISCREPANCY : matched_or_discrepant_in
+    PAYMENT |o--o{ SETTLEMENT_RECORD : appears_in
+
+    SETTLEMENT_FILE ||--o{ SETTLEMENT_RECORD : contains
+    SETTLEMENT_FILE ||--o{ RECONCILIATION_REPORT : evaluated_by
+
+    SETTLEMENT_RECORD ||--o{ RECONCILIATION_DISCREPANCY : audited_in
+
+    RECONCILIATION_REPORT ||--o{ RECONCILIATION_DISCREPANCY : lists
+
+    ACCOUNT {
+        uuid id PK
+        string national_id UK
+        string full_name
+        string phone_number UK
+        string email UK
+        string verification_level
+        string status
+        datetime blocked_until
+        string block_reason
+        datetime created_at
+        datetime updated_at
+    }
+
+    WALLET {
+        uuid id PK
+        uuid account_id FK
+        string currency
+        string status
+        int version
+        decimal available_balance
+        decimal held_balance
+        datetime updated_at
+    }
+
+    PAYMENT_HOLD {
+        uuid id PK
+        uuid payment_id FK
+        uuid wallet_id FK
+        decimal amount
+        string status
+        datetime expires_at
+        datetime resolved_at
+        datetime created_at
+    }
+
+    LEDGER_ENTRY {
+        uuid id PK
+        uuid wallet_id FK
+        uuid payment_id FK
+        string entry_type
+        string balance_bucket
+        string direction
+        decimal amount
+        decimal available_balance_after
+        decimal held_balance_after
+        decimal balance_after
+        string description
+        datetime created_at
+    }
+
+    BILLER {
+        uuid id PK
+        string code UK
+        string name
+        string protocol
+        string status
+        int timeout_seconds
+        datetime created_at
+        datetime updated_at
+    }
+
+    SERVICE {
+        uuid id PK
+        uuid biller_id FK
+        string service_type
+        string name
+        decimal min_amount
+        decimal max_amount
+        boolean is_active
+        datetime created_at
+        datetime updated_at
+    }
+
+    INPUT_FIELD {
+        uuid id PK
+        uuid service_id FK
+        string field_name
+        string label
+        string validation_regex
+        boolean is_required
+        int display_order
+    }
+
+    BILL_INQUIRY {
+        uuid id PK
+        uuid account_id FK
+        uuid service_id FK
+        string bill_reference
+        decimal billed_amount
+        string currency
+        string status
+        datetime inquired_at
+        datetime expires_at
+    }
+
+    PAYMENT {
+        uuid id PK
+        string idempotency_key UK
+        uuid account_id FK
+        uuid agent_id
+        uuid service_id FK
+        uuid bill_inquiry_id FK
+        string bill_reference
+        string currency
+        decimal bill_amount
+        decimal fee_amount
+        decimal discount_amount
+        decimal commission_amount
+        decimal total_amount
+        string biller_reference
+        string current_state
+        string failure_reason
+        int retry_count
+        datetime next_retry_at
+        datetime completed_at
+        datetime created_at
+        datetime updated_at
+    }
+
+    PAYMENT_STATUS_HISTORY {
+        uuid id PK
+        uuid payment_id FK
+        string from_state
+        string to_state
+        string reason
+        string source
+        datetime changed_at
+    }
+
+    PAYMENT_RETRY_ATTEMPT {
+        uuid id PK
+        uuid payment_id FK
+        int attempt_number
+        int delay_minutes
+        string outcome
+        string biller_response_code
+        string notes
+        datetime attempted_at
+    }
+
+    SETTLEMENT_FILE {
+        uuid id PK
+        uuid biller_id FK
+        date settlement_date
+        string file_reference UK
+        int total_records
+        decimal total_amount
+        string status
+        datetime uploaded_at
+    }
+
+    SETTLEMENT_RECORD {
+        uuid id PK
+        uuid settlement_file_id FK
+        uuid payment_id FK
+        string biller_reference
+        decimal amount
+        string status
+        boolean biller_received_confirmed
+        datetime processed_at
+    }
+
+    RECONCILIATION_REPORT {
+        uuid id PK
+        uuid biller_id FK
+        uuid settlement_file_id FK
+        date report_date
+        int total_matched
+        int total_discrepancies
+        string status
+        datetime generated_at
+    }
+
+    RECONCILIATION_DISCREPANCY {
+        uuid id PK
+        uuid reconciliation_report_id FK
+        uuid payment_id FK
+        uuid settlement_record_id FK
+        string discrepancy_type
+        string resolution_status
+        boolean biller_non_receipt_confirmed
+        string notes
+        datetime resolved_at
+    }
+
+    FEE_RULE {
+        uuid id PK
+        uuid service_id FK
+        string fee_model
+        decimal fixed_amount
+        decimal percentage_rate
+        decimal min_fee
+        decimal tier_threshold
+        decimal lower_tier_fee
+        decimal upper_tier_fee
+        decimal commission_rate
+        boolean is_active
+        datetime effective_from
+        datetime effective_to
+    }
+
+    SYSTEM_CONFIG {
+        string config_key PK
+        string config_value
+        string value_type
+        string description
+        datetime updated_at
+    }
+
+    AUDIT_LOG {
+        uuid id PK
+        uuid actor_id
+        string action
+        string entity_name
+        uuid entity_id
+        string details
+        datetime created_at
+    }
