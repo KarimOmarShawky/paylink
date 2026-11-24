@@ -1,0 +1,395 @@
+%%{init: {
+  'theme': 'default',
+  'themeVariables': {
+    'darkMode': false,
+    'background': '#ffffff',
+    'mainBkg': '#ffffff',
+    'fontSize': '13px',
+    'fontFamily': 'Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif',
+    'lineColor': '#64748b',
+    'textColor': '#0f172a',
+    'classText': '#0f172a',
+    'edgeLabelBackground': '#ffffff'
+  }
+}}%%
+classDiagram
+    direction TB
+
+    %% =========================================================================
+    %% 1. ACCOUNTS & WALLET DOMAIN (Double-Entry Ledger)
+    %% =========================================================================
+    class Account {
+        +UUID id
+        +String nationalId
+        +String fullName
+        +String phoneNumber
+        +String email
+        +VerificationLevel verificationLevel
+        +AccountStatus status
+        +DateTime createdAt
+        +upgradeToVerified() void
+        +block(String reason) void
+        +unblock() void
+        +isBlocked() boolean
+    }
+
+    class Wallet {
+        +UUID id
+        +UUID accountId
+        +String currency
+        +Decimal availableBalance
+        +Decimal heldBalance
+        +DateTime updatedAt
+        +calculateTotalBalance() Decimal
+        +holdFunds(Decimal amount) boolean
+        +releaseHold(Decimal amount) void
+        +commitHold(Decimal amount) void
+        +credit(Decimal amount) void
+    }
+
+    class LedgerEntry {
+        +UUID id
+        +UUID walletId
+        +UUID paymentId
+        +LedgerEntryType entryType
+        +Decimal amount
+        +DateTime timestamp
+        +String description
+        +Decimal balanceAfter
+    }
+
+    class AuditLog {
+        +UUID id
+        +UUID actorId
+        +String action
+        +String entityName
+        +UUID entityId
+        +String details
+        +DateTime timestamp
+    }
+
+    Account "1" *-- "1" Wallet : owns
+    Wallet "1" *-- "0..*" LedgerEntry : tracks balance via
+    Account "1" ..> "0..*" AuditLog : audited by
+
+    %% =========================================================================
+    %% 2. BILLER & CATALOG DOMAIN
+    %% =========================================================================
+    class Biller {
+        +UUID id
+        +String code
+        +String name
+        +ProtocolType protocol
+        +BillerStatus status
+        +int timeoutSeconds
+        +DateTime createdAt
+        +isActive() boolean
+    }
+
+    class Service {
+        +UUID id
+        +UUID billerId
+        +ServiceType serviceType
+        +String name
+        +Decimal minAmount
+        +Decimal maxAmount
+        +boolean isActive
+    }
+
+    class InputField {
+        +UUID id
+        +UUID serviceId
+        +String fieldName
+        +String label
+        +String validationRegex
+        +boolean isRequired
+    }
+
+    Biller "1" *-- "1..*" Service : offers
+    Service "1" *-- "1..*" InputField : requires
+
+    %% =========================================================================
+    %% 3. BILLER INTEGRATION (Adapter & Factory Patterns)
+    %% =========================================================================
+    class BillerAdapter {
+        <<interface>>
+        +inquireBill(InquiryRequest request) BillInquiryResult
+        +processPayment(PaymentRequest request) BillerPaymentResponse
+        +queryPaymentStatus(String reference) BillerPaymentResponse
+    }
+
+    class ElectroCoAdapter {
+        -HttpClient jsonClient
+        +inquireBill(InquiryRequest request) BillInquiryResult
+        +processPayment(PaymentRequest request) BillerPaymentResponse
+        +queryPaymentStatus(String reference) BillerPaymentResponse
+    }
+
+    class AquaCoAdapter {
+        -SoapXmlClient xmlClient
+        +inquireBill(InquiryRequest request) BillInquiryResult
+        +processPayment(PaymentRequest request) BillerPaymentResponse
+        +queryPaymentStatus(String reference) BillerPaymentResponse
+    }
+
+    class TopUpNetAdapter {
+        -AsyncHttpClient asyncClient
+        +inquireBill(InquiryRequest request) BillInquiryResult
+        +processPayment(PaymentRequest request) BillerPaymentResponse
+        +handleCallback(CallbackPayload payload) BillerPaymentResponse
+    }
+
+    class NetCoAdapter {
+        -CsvBatchProcessor batchProcessor
+        +generateBatchFile(List~Payment~ payments) File
+        +processSettlementResult(File resultFile) List~SettlementRecord~
+    }
+
+    class BillerAdapterFactory {
+        -Map~String, BillerAdapter~ adapterRegistry
+        +getAdapter(String billerCode) BillerAdapter
+        +registerAdapter(String billerCode, BillerAdapter adapter) void
+    }
+
+    BillerAdapter <|.. ElectroCoAdapter : implements
+    BillerAdapter <|.. AquaCoAdapter : implements
+    BillerAdapter <|.. TopUpNetAdapter : implements
+    BillerAdapter <|.. NetCoAdapter : implements
+    BillerAdapterFactory ..> BillerAdapter : creates / resolves
+
+    %% =========================================================================
+    %% 4. PAYMENT PROCESSING DOMAIN & (State Pattern)
+    %% =========================================================================
+    class Payment {
+        +UUID id
+        +String idempotencyKey
+        +UUID customerId
+        +UUID agentId
+        +UUID serviceId
+        +String billReference
+        +Decimal billAmount
+        +Decimal feeAmount
+        +Decimal totalAmount
+        +String billerReference
+        +PaymentState currentState
+        +int retryCount
+        +DateTime createdAt
+        +DateTime updatedAt
+        +changeState(PaymentState newState) void
+        +process() void
+        +handleTimeout() void
+        +handleBillerSuccess(String ref) void
+        +handleBillerFailure(String reason) void
+    }
+
+    class PaymentState {
+        <<interface>>
+        +onFundsHeld(Payment context) void
+        +onSentToBiller(Payment context) void
+        +onBillerSuccess(Payment context) void
+        +onBillerFailure(Payment context) void
+        +onTimeout(Payment context) void
+        +onRefund(Payment context) void
+    }
+
+    class InitiatedState {
+        +onFundsHeld(Payment context) void
+    }
+
+    class FundsHeldState {
+        +onSentToBiller(Payment context) void
+    }
+
+    class SentToBillerState {
+        +onBillerSuccess(Payment context) void
+        +onBillerFailure(Payment context) void
+        +onTimeout(Payment context) void
+    }
+
+    class CompletedState {
+    }
+
+    class FailedState {
+        +onRefund(Payment context) void
+    }
+
+    class UnknownState {
+        +onBillerSuccess(Payment context) void
+        +onBillerFailure(Payment context) void
+    }
+
+    class RefundedState {
+    }
+
+    class RejectedState {
+    }
+
+    Payment "1" o-- "1" PaymentState : maintains
+    PaymentState <|.. InitiatedState
+    PaymentState <|.. FundsHeldState
+    PaymentState <|.. SentToBillerState
+    PaymentState <|.. CompletedState
+    PaymentState <|.. FailedState
+    PaymentState <|.. UnknownState
+    PaymentState <|.. RefundedState
+    PaymentState <|.. RejectedState
+
+    Payment "0..*" --> "1" Service : applies to
+    Payment "0..*" --> "1" Account : initiated by
+    Payment ..> BillerAdapterFactory : delegates via
+
+    %% =========================================================================
+    %% 5. FEE CALCULATION & COMMISSION (Strategy Pattern)
+    %% =========================================================================
+    class FeeCalculationStrategy {
+        <<interface>>
+        +calculateFee(Decimal amount, FeeContext context) Decimal
+    }
+
+    class FixedFeeStrategy {
+        -Decimal fixedAmount
+        +calculateFee(Decimal amount, FeeContext context) Decimal
+    }
+
+    class PercentageFeeStrategy {
+        -Decimal percentageRate
+        -Decimal minFee
+        +calculateFee(Decimal amount, FeeContext context) Decimal
+    }
+
+    class TieredFeeStrategy {
+        -Decimal threshold
+        -Decimal lowerTierFee
+        -Decimal upperTierFee
+        +calculateFee(Decimal amount, FeeContext context) Decimal
+    }
+
+    class PromotionFeeStrategy {
+        -String promoBillerCode
+        -DateTime startDate
+        -DateTime endDate
+        -FeeCalculationStrategy baseStrategy
+        +calculateFee(Decimal amount, FeeContext context) Decimal
+        +isPromotionActive() boolean
+    }
+
+    class FeeCalculationService {
+        -Map~ServiceType, FeeCalculationStrategy~ strategies
+        +calculateFee(Service service, Decimal amount) Decimal
+        +calculateAgentCommission(Decimal serviceFee) Decimal
+    }
+
+    FeeCalculationStrategy <|.. FixedFeeStrategy
+    FeeCalculationStrategy <|.. PercentageFeeStrategy
+    FeeCalculationStrategy <|.. TieredFeeStrategy
+    FeeCalculationStrategy <|.. PromotionFeeStrategy
+    PromotionFeeStrategy o-- FeeCalculationStrategy : wraps
+    FeeCalculationService o-- FeeCalculationStrategy : invokes
+    Payment ..> FeeCalculationService : computes fee via
+
+    %% =========================================================================
+    %% 6. FRAUD & SECURITY CHECKS (Chain of Responsibility Pattern)
+    %% =========================================================================
+    class FraudCheckHandler {
+        <<abstract>>
+        -FraudCheckHandler nextHandler
+        +setNext(FraudCheckHandler handler) FraudCheckHandler
+        +check(PaymentContext context) CheckResult
+        #checkSpecific(PaymentContext context)* CheckResult
+    }
+
+    class BlockedAccountCheckHandler {
+        #checkSpecific(PaymentContext context) CheckResult
+    }
+
+    class DailyLimitCheckHandler {
+        -Map~VerificationLevel, Decimal~ limits
+        #checkSpecific(PaymentContext context) CheckResult
+    }
+
+    class VelocityCheckHandler {
+        -int maxPaymentsPerWindow
+        -int windowSeconds
+        -int lockDurationMinutes
+        #checkSpecific(PaymentContext context) CheckResult
+    }
+
+    class SingleAmountLimitCheckHandler {
+        -Decimal minAmount
+        -Decimal maxAmount
+        #checkSpecific(PaymentContext context) CheckResult
+    }
+
+    FraudCheckHandler <|-- BlockedAccountCheckHandler
+    FraudCheckHandler <|-- DailyLimitCheckHandler
+    FraudCheckHandler <|-- VelocityCheckHandler
+    FraudCheckHandler <|-- SingleAmountLimitCheckHandler
+    FraudCheckHandler "0..1" --> "0..1" FraudCheckHandler : nextHandler
+    Payment ..> FraudCheckHandler : validated by
+
+    %% =========================================================================
+    %% 7. NOTIFICATIONS (Observer Pattern)
+    %% =========================================================================
+    class PaymentObserver {
+        <<interface>>
+        +onPaymentCompleted(Payment payment) void
+        +onPaymentFailed(Payment payment) void
+    }
+
+    class SmsNotificationObserver {
+        -SmsClient smsClient
+        -int maxRetries
+        +onPaymentCompleted(Payment payment) void
+        +onPaymentFailed(Payment payment) void
+    }
+
+    class PushNotificationObserver {
+        -PushClient pushClient
+        +onPaymentCompleted(Payment payment) void
+        +onPaymentFailed(Payment payment) void
+    }
+
+    class NotificationService {
+        -List~PaymentObserver~ observers
+        +registerObserver(PaymentObserver observer) void
+        +notifyPaymentEvent(Payment payment) void
+    }
+
+    PaymentObserver <|.. SmsNotificationObserver
+    PaymentObserver <|.. PushNotificationObserver
+    NotificationService "1" o-- "0..*" PaymentObserver : dispatches to
+    Payment ..> NotificationService : triggers
+
+    %% =========================================================================
+    %% 8. NIGHTLY RECONCILIATION
+    %% =========================================================================
+    class SettlementFile {
+        +UUID id
+        +UUID billerId
+        +Date settlementDate
+        +int totalRecords
+        +Decimal totalAmount
+        +DateTime uploadedAt
+    }
+
+    class SettlementRecord {
+        +UUID id
+        +UUID settlementFileId
+        +String billerReference
+        +Decimal amount
+        +String status
+    }
+
+    class ReconciliationReport {
+        +UUID id
+        +UUID billerId
+        +Date reportDate
+        +int totalMatched
+        +int totalDiscrepancies
+        +ReconciliationStatus status
+        +addDiscrepancy(Payment payment, SettlementRecord record) void
+    }
+
+    SettlementFile "1" *-- "1..*" SettlementRecord : contains
+    ReconciliationReport ..> SettlementFile : evaluates
+    ReconciliationReport ..> Payment : reconciles against
