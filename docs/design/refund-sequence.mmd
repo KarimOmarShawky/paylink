@@ -1,0 +1,47 @@
+sequenceDiagram
+    autonumber
+    actor Operator as Actor / Initiator
+    participant API as PaymentController / Service
+    participant PayRepo as PaymentRepository
+    participant WalletSvc as Wallet & Hold Service
+    participant Ledger as LedgerRepository
+    participant Notif as NotificationService
+
+    Operator->>API: Refund Payment Request (paymentId, refundKey / idempotencyKey, reason?)
+    API->>PayRepo: Find payment by paymentId
+
+    alt Payment not found
+        PayRepo-->>API: Not found
+        API-->>Operator: Return error (PAYMENT_NOT_FOUND)
+    else Payment found
+        PayRepo-->>API: Payment record (currentState, totalAmount, currency, holdId/status)
+
+        alt Payment is already Refunded (duplicate / idempotent refund request)
+            API-->>Operator: Return already-refunded status (idempotent, no duplicate ledger/hold movement)
+        else Payment state is Unknown
+            API-->>Operator: Reject refund (UNKNOWN_PAYMENT_REQUIRES_CONFIRMED_NON_RECEIPT)
+        else Payment state is not Failed (e.g., Initiated, FundsHeld, SentToBiller, Completed, Rejected)
+            API-->>Operator: Reject refund (INVALID_PAYMENT_STATE_FOR_REFUND)
+        else Payment state is Failed
+            API->>WalletSvc: Inspect PaymentHold & wallet hold state for paymentId (version/optimistic lock)
+            WalletSvc-->>API: Hold status (ACTIVE_HELD / ALREADY_RELEASED / NONE)
+
+            alt Hold is ACTIVE_HELD (not yet released)
+                API->>WalletSvc: Atomically execute RELEASE for totalAmount (Decimal)
+                WalletSvc->>Ledger: Append RELEASE debit from HELD (amount = totalAmount, direction = DEBIT, balanceBucket = HELD, Decimal)
+                WalletSvc->>Ledger: Append RELEASE credit to AVAILABLE (amount = totalAmount, direction = CREDIT, balanceBucket = AVAILABLE, Decimal)
+                Ledger-->>WalletSvc: Immutable ledger entries persisted
+                WalletSvc->>WalletSvc: Update wallet projection (increment availableBalance, decrement heldBalance, increment version)
+                WalletSvc-->>API: Hold released (holdId)
+           else Hold is ALREADY_RELEASED
+                API->>API: Skip release (hold was already released)
+           else Hold is NONE
+              API-->>Operator: Reject refund (HOLD_NOT_FOUND_OR_REFUND_ALREADY_PROCESSED)
+            end
+
+            API->>PayRepo: Transition Payment (from = Failed, to = Refunded) & record status history
+            PayRepo-->>API: Updated Payment (state = Refunded)
+            API->>Notif: Notify customer of refund (SMS / Push)
+            API-->>Operator: Refund completed (state = Refunded)
+        end
+    end
