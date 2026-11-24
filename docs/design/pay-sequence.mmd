@@ -1,0 +1,161 @@
+sequenceDiagram
+    autonumber
+    actor Customer
+    participant API as PaymentController / Service
+    participant Fraud as FraudCheckChain
+    participant FeeSvc as FeeCalculationService
+    participant WalletSvc as Wallet & Hold Service
+    participant Ledger as LedgerRepository
+    participant PayRepo as PaymentRepository
+    participant Factory as BillerAdapterFactory
+    participant Adapter as BillerAdapter
+    participant Biller as External Biller
+    participant ReconSvc as ReconciliationService
+    participant Notif as NotificationService
+
+    Customer->>API: Pay Bill Request (idempotencyKey, accountId, serviceId, billReference, billAmount, inquiryId)
+    API->>PayRepo: Find payment by idempotencyKey
+
+    alt Idempotency key already exists
+        PayRepo-->>API: Existing Payment record
+        API-->>Customer: Return existing payment status/result
+    else New idempotency key
+        API->>PayRepo: Create Payment (state = Initiated) & record status history
+        PayRepo-->>API: Saved Payment
+
+        opt Bill inquiry referenced
+            API->>PayRepo: Retrieve & validate BillInquiry (serviceId, billReference, status, expiry)
+            PayRepo-->>API: BillInquiry details
+        end
+
+        API->>FeeSvc: Calculate service fee (service, billAmount, inquiry/context)
+        FeeSvc-->>API: feeAmount, discountAmount, totalAmount (exact Decimal)
+
+        API->>Fraud: Run checks (account status, min/max amount, daily limit, 60s velocity)
+        Fraud-->>API: FraudCheckResult (passed / failed + reason)
+
+        alt Validation or fraud check fails
+            API->>PayRepo: Update Payment (state = Rejected, failureReason) & status history
+            API->>Notif: Notify payment failed/rejected
+            API-->>Customer: Reject payment (no funds held)
+        else Validation & fraud checks pass
+            API->>Factory: Resolve adapter for Biller/Service
+            Factory-->>API: BillerAdapter instance (or unavailable)
+
+            alt No suitable BillerAdapter available
+                API->>PayRepo: Update Payment (state = Rejected, reason = ADAPTER_UNAVAILABLE) & status history
+                API->>Notif: Notify payment failed/rejected
+                API-->>Customer: Reject payment (no funds held)
+            else BillerAdapter resolved
+                API->>WalletSvc: Check availableBalance >= totalAmount (with version/optimistic lock)
+                WalletSvc-->>API: Balance check result
+
+                alt Insufficient available balance
+                    API->>PayRepo: Update Payment (state = Rejected, reason = INSUFFICIENT_BALANCE) & status history
+                    API->>Notif: Notify payment failed/rejected
+                    API-->>Customer: Reject payment (insufficient balance, no funds held)
+                else Sufficient available balance
+                    API->>WalletSvc: Atomically execute HOLD for totalAmount
+                    WalletSvc->>Ledger: Append HOLD debit from AVAILABLE (amount = totalAmount, direction = DEBIT, balanceBucket = AVAILABLE, Decimal)
+                    WalletSvc->>Ledger: Append HOLD credit to HELD (amount = totalAmount, direction = CREDIT, balanceBucket = HELD, Decimal)
+                    Ledger-->>WalletSvc: Immutable ledger entries persisted
+                    WalletSvc->>WalletSvc: Update wallet projection (decrement availableBalance, increment heldBalance, increment version)
+                    WalletSvc-->>API: Hold placed (holdId)
+                    API->>PayRepo: Update Payment (state = FundsHeld) & status history
+
+                    API->>PayRepo: Update Payment (state = SentToBiller) & status history
+                    API->>Adapter: Process payment (paymentId, billReference, billAmount, totalAmount, timeout=10s)
+                    Adapter->>Biller: Send bill payment request
+
+                    alt Biller confirms success
+                        Biller-->>Adapter: Success response (billerReference)
+                        Adapter-->>API: Payment success (billerReference)
+                        API->>WalletSvc: Atomically execute CAPTURE/COMMIT for totalAmount
+                        WalletSvc->>Ledger: Append CAPTURE debit from HELD (amount = totalAmount, direction = DEBIT, balanceBucket = HELD, Decimal)
+                        Ledger-->>WalletSvc: Immutable ledger entry persisted
+                        WalletSvc->>WalletSvc: Update wallet projection (decrement heldBalance, increment version)
+                        WalletSvc-->>API: Hold committed
+                        API->>FeeSvc: Calculate commission (40% of feeAmount, exact Decimal)
+                        FeeSvc-->>API: commissionAmount (0.40 * feeAmount)
+                        API->>PayRepo: Update Payment (state = Completed, billerReference, commissionAmount, completedAt) & status history
+                        API->>Notif: Notify payment completed (SMS / Push)
+                        API-->>Customer: Payment Completed confirmation
+                    else Biller rejects / fails
+                        Biller-->>Adapter: Failure response (reason/code)
+                        Adapter-->>API: Payment failure (reason)
+                        API->>WalletSvc: Atomically execute RELEASE for totalAmount
+                        WalletSvc->>Ledger: Append RELEASE debit from HELD (amount = totalAmount, direction = DEBIT, balanceBucket = HELD, Decimal)
+                        WalletSvc->>Ledger: Append RELEASE credit to AVAILABLE (amount = totalAmount, direction = CREDIT, balanceBucket = AVAILABLE, Decimal)
+                        Ledger-->>WalletSvc: Immutable ledger entries persisted
+                        WalletSvc->>WalletSvc: Update wallet projection (increment availableBalance, decrement heldBalance, increment version)
+                        WalletSvc-->>API: Hold released
+                        API->>PayRepo: Update Payment (state = Failed, failureReason) & status history
+                        API->>Notif: Notify payment failed (SMS / Push)
+                        API-->>Customer: Payment Failed (held funds released)
+                    else Biller times out (10s)
+                       Biller-xAdapter: Timeout - no timely confirmation within 10s
+                        Adapter-->>API: Timeout outcome
+                        API->>PayRepo: Update Payment (state = Unknown, retryCount = 0, nextRetryAt = T0 + 1m) & status history
+                       API-->>Customer: Payment Pending or Unknown - funds remain held, no automatic refund
+
+                        loop Status checks scheduled at T0 + 1m, T0 + 5m, and T0 + 15m while Unknown
+                            API->>PayRepo: Record PaymentRetryAttempt (scheduled offset from timeout T0)
+                            API->>Adapter: Query payment status (billerReference / paymentId)
+                            Adapter->>Biller: Query transaction status
+                            Biller-->>Adapter: Status response (Pending / Success / Failed)
+                            Adapter-->>API: Query outcome
+
+                            alt Retry confirms Success
+                                API->>WalletSvc: Atomically execute CAPTURE/COMMIT for totalAmount
+                                WalletSvc->>Ledger: Append CAPTURE debit from HELD (amount = totalAmount, direction = DEBIT, balanceBucket = HELD, Decimal)
+                                Ledger-->>WalletSvc: Immutable ledger entry persisted
+                                WalletSvc->>WalletSvc: Update wallet projection (decrement heldBalance, increment version)
+                                WalletSvc-->>API: Hold committed
+                                API->>FeeSvc: Calculate commission (40% of feeAmount, exact Decimal)
+                                FeeSvc-->>API: commissionAmount (0.40 * feeAmount)
+                                API->>PayRepo: Update Payment (state = Completed, commissionAmount, completedAt) & status history
+                                API->>Notif: Notify payment completed (SMS / Push)
+                            else Retry confirms Failure / Non-Receipt
+                                API->>WalletSvc: Atomically execute RELEASE for totalAmount
+                                WalletSvc->>Ledger: Append RELEASE debit from HELD (amount = totalAmount, direction = DEBIT, balanceBucket = HELD, Decimal)
+                                WalletSvc->>Ledger: Append RELEASE credit to AVAILABLE (amount = totalAmount, direction = CREDIT, balanceBucket = AVAILABLE, Decimal)
+                                Ledger-->>WalletSvc: Immutable ledger entries persisted
+                                WalletSvc->>WalletSvc: Update wallet projection (increment availableBalance, decrement heldBalance, increment version)
+                                WalletSvc-->>API: Hold released
+                                API->>PayRepo: Update Payment (state = Failed, failureReason) & status history
+                                API->>Notif: Notify payment failed (SMS / Push)
+                            else Still Pending / Unknown
+                                API->>PayRepo: Advance nextRetryAt (T0 + 5m, T0 + 15m, or mark ready for reconciliation)
+                            end
+                        end
+
+                        opt Still unresolved after T0 + 15m checks - Reconciliation
+                            API->>ReconSvc: Reconcile payment against settlement data (SettlementFile / SettlementRecord / ReconciliationReport)
+                            ReconSvc-->>API: Reconciliation outcome (Matched / ConfirmedNonReceipt / Pending)
+
+                            alt Reconciliation confirms biller non-receipt / failure
+                                API->>WalletSvc: Atomically execute RELEASE for totalAmount
+                                WalletSvc->>Ledger: Append RELEASE debit from HELD (amount = totalAmount, direction = DEBIT, balanceBucket = HELD, Decimal)
+                                WalletSvc->>Ledger: Append RELEASE credit to AVAILABLE (amount = totalAmount, direction = CREDIT, balanceBucket = AVAILABLE, Decimal)
+                                Ledger-->>WalletSvc: Immutable ledger entries persisted
+                                WalletSvc->>WalletSvc: Update wallet projection (increment availableBalance, decrement heldBalance, increment version)
+                                WalletSvc-->>API: Hold released
+                                API->>PayRepo: Update Payment (state = Failed, failureReason = BILLER_NON_RECEIPT_CONFIRMED) & status history
+                                API->>Notif: Notify payment failed (SMS / Push)
+                            else Reconciliation confirms biller received / succeeded
+                                API->>WalletSvc: Atomically execute CAPTURE/COMMIT for totalAmount
+                                WalletSvc->>Ledger: Append CAPTURE debit from HELD (amount = totalAmount, direction = DEBIT, balanceBucket = HELD, Decimal)
+                                Ledger-->>WalletSvc: Immutable ledger entry persisted
+                                WalletSvc->>WalletSvc: Update wallet projection (decrement heldBalance, increment version)
+                                WalletSvc-->>API: Hold committed
+                                API->>FeeSvc: Calculate commission (40% of feeAmount, exact Decimal)
+                                FeeSvc-->>API: commissionAmount (0.40 * feeAmount)
+                                API->>PayRepo: Update Payment (state = Completed, commissionAmount, completedAt) & status history
+                                API->>Notif: Notify payment completed (SMS / Push)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
