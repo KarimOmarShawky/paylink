@@ -1,0 +1,45 @@
+%%{init: {
+  'theme': 'default',
+  'themeVariables': {
+    'darkMode': false,
+    'background': '#ffffff',
+    'fontSize': '14px',
+    'fontFamily': 'Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif',
+    'lineColor': '#64748b',
+    'textColor': '#0f172a'
+  }
+}}%%
+stateDiagram-v2
+    direction TB
+
+    [*] --> Initiated: Customer initiates payment request
+
+    Initiated --> FundsHeld: Fraud checks pass & wallet has enough funds
+    Initiated --> Rejected: Fraud check fails or funds are insufficient
+
+    FundsHeld --> SentToBiller: Request sent to biller adapter
+
+    SentToBiller --> Completed: Biller confirms (Payment success)
+    SentToBiller --> Failed: Biller refuses (Error / Rejected)
+    SentToBiller --> Unknown: No answer within 10s timeout
+
+    Unknown --> Completed: Biller later confirms (Callback, retry, or settlement)
+    Unknown --> Failed: Biller later refuses, or reconciliation finds no payment
+
+    Failed --> Refunded: Hold released to wallet
+
+    Completed --> [*]: Final state (Charge committed)
+    Rejected --> [*]: Final state (No funds moved)
+    Refunded --> [*]: Final state (Hold released)
+
+    note right of Unknown
+        Money remains held.
+        Automatic retries at 1, 5, and 15 min.
+        Never refunded automatically until biller confirms non-receipt.
+    end note
+
+    note left of Completed
+        Hold converted to final debit.
+        Service fee earned.
+        Agent commission credited if applicable.
+    end note
