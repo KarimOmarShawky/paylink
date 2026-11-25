@@ -1,0 +1,150 @@
+%%{init: {
+  'theme': 'default',
+  'themeVariables': {
+    'darkMode': false,
+    'background': '#ffffff',
+    'mainBkg': '#ffffff',
+    'primaryColor': '#ffffff',
+    'primaryBorderColor': '#2b2b2b',
+    'primaryTextColor': '#000000',
+    'secondaryColor': '#f8fafc',
+    'secondaryBorderColor': '#475569',
+    'secondaryTextColor': '#000000',
+    'tertiaryColor': '#ffffff',
+    'tertiaryBorderColor': '#94a3b8',
+    'tertiaryTextColor': '#000000',
+    'lineColor': '#334155',
+    'textColor': '#000000',
+    'edgeLabelBackground': '#ffffff',
+    'clusterBkg': '#ffffff',
+    'clusterBorder': '#cbd5e1'
+  }
+}}%%
+flowchart LR
+
+    %% Light Mode Actor and Use Case Styles
+    classDef actor fill:#ffffff,stroke:#0f172a,stroke-width:2px,color:#0f172a,font-weight:bold;
+    classDef usecase fill:#ffffff,stroke:#1e293b,stroke-width:1.5px,color:#0f172a;
+    classDef coreUsecase fill:#f8fafc,stroke:#0f172a,stroke-width:2.5px,color:#0f172a,font-weight:bold;
+    classDef extensionUsecase fill:#ffffff,stroke:#64748b,stroke-width:1.5px,stroke-dasharray: 4 2,color:#334155;
+
+    %% Primary Actors
+    subgraph Primary_Actors ["Primary Actors"]
+        Customer["Customer<br/>(Sara)"]:::actor
+        Agent["Retail Agent<br/>(Merchant)"]:::actor
+        Support["Support Employee"]:::actor
+        Admin["System Admin"]:::actor
+    end
+
+    %% PayLink System Boundary
+    subgraph PayLink_Platform ["PayLink System Boundary"]
+
+        subgraph Sub_Wallet ["1. Accounts and Wallet"]
+            UC_Register(["UC-01: Register & Basic Verification [FR-1]"]):::usecase
+            UC_Upgrade(["UC-02: Upgrade Verification [FR-2]"]):::usecase
+            UC_ViewWallet(["UC-03: View Balance & History [FR-3, FR-5]"]):::usecase
+            UC_TopUp(["UC-04: Top Up Wallet Balance [FR-4]"]):::usecase
+            UC_ReqRefund(["UC-05: Request Completed Refund [FR-27]"]):::usecase
+            UC_BlockAccount(["UC-06: Block or Unblock Account [FR-21]"]):::usecase
+        end
+
+        subgraph Sub_Catalog ["2. Biller and Service Catalog"]
+            UC_BrowseCatalog(["UC-07: Browse Billers & Fields [FR-7]"]):::usecase
+            UC_ManageCatalog(["UC-08: Add, Edit, Disable Billers [FR-6]"]):::usecase
+        end
+
+        subgraph Sub_Payment ["3. Bill Payment Processing Engine"]
+            UC_BillInquiry(["UC-09: Inquire Bill Amount Due [FR-8]"]):::usecase
+            UC_PayBill(["UC-10: Pay Utility Bill from Wallet [FR-9, 11]"]):::coreUsecase
+            UC_AgentPay(["UC-11: Pay on Behalf of Customer [FR-17]"]):::coreUsecase
+
+            UC_Idempotency(["UC-12: Validate Idempotency Key [FR-10]"]):::usecase
+            UC_FraudCheck(["UC-13: Fraud & Velocity Checks [FR-18, 19]"]):::usecase
+            UC_FeeCalc(["UC-14: Fee Calculation & Promotion [FR-16]"]):::usecase
+            UC_HoldFunds(["UC-15: Hold Funds in Wallet [FR-12, FR-5]"]):::usecase
+            UC_CallBiller(["UC-16: Dispatch to Biller Adapter [FR-15]"]):::usecase
+            UC_FinalizeCharge(["UC-17: Finalize Charge & Commit [FR-5, 11]"]):::usecase
+            UC_CreditCommission(["UC-18: Credit Agent Commission [FR-17]"]):::usecase
+            UC_SendNotification(["UC-19: Send SMS & Push Receipt [FR-22]"]):::usecase
+
+            UC_ReleaseHold(["UC-20: Release Held Funds on Failure [FR-12]"]):::extensionUsecase
+            UC_HandleTimeout(["UC-21: Transition to Unknown on Timeout [FR-13]"]):::extensionUsecase
+        end
+
+        subgraph Sub_AsyncOps ["4. Integration and Background Tasks"]
+            UC_BillerCallback(["UC-22: Process Biller Webhook Callback [FR-14]"]):::usecase
+            UC_RetryUnknown(["UC-23: Re-query Unknown Payments [FR-13]"]):::usecase
+            UC_Reconciliation(["UC-24: Nightly Settlement & Reconcile [FR-26]"]):::usecase
+            UC_RetryNotification(["UC-25: Retry Failed Notifications [FR-23]"]):::usecase
+        end
+
+        subgraph Sub_BackOffice ["5. Administration and Back-Office"]
+            UC_SearchPayment(["UC-26: Search Payment & View Audit [FR-20, 25]"]):::usecase
+            UC_ApproveRefund(["UC-27: Review & Approve Refund [FR-27]"]):::usecase
+            UC_ConfigRules(["UC-28: Configure Fees & Limits [FR-24]"]):::usecase
+            UC_ViewDashboard(["UC-29: View Business Dashboard [FR-28]"]):::usecase
+            UC_ReviewDiscrepancy(["UC-30: Review Settlement Report [FR-26]"]):::usecase
+        end
+
+    end
+
+    %% Secondary Actors
+    subgraph Secondary_Actors ["Secondary Actors (External)"]
+        BillerSystem["Biller Systems<br/>(ElectroCo, AquaCo, TopUpNet, NetCo)"]:::actor
+        NotificationGateway["Notification Gateway<br/>(SMS, Push)"]:::actor
+        SystemScheduler["System Scheduler<br/>(Cron Engine)"]:::actor
+    end
+
+    %% Actor Associations
+    Customer --- UC_Register
+    Customer --- UC_Upgrade
+    Customer --- UC_ViewWallet
+    Customer --- UC_TopUp
+    Customer --- UC_ReqRefund
+    Customer --- UC_BrowseCatalog
+    Customer --- UC_BillInquiry
+    Customer --- UC_PayBill
+
+    Agent --- UC_TopUp
+    Agent --- UC_AgentPay
+    Agent --- UC_ViewWallet
+
+    Support --- UC_SearchPayment
+    Support --- UC_BlockAccount
+    Support --- UC_ApproveRefund
+    Support --- UC_ReviewDiscrepancy
+
+    Admin --- UC_ManageCatalog
+    Admin --- UC_ConfigRules
+    Admin --- UC_ViewDashboard
+    Admin --- UC_SearchPayment
+
+    %% External Associations
+    UC_BillInquiry --- BillerSystem
+    UC_CallBiller --- BillerSystem
+    BillerSystem --- UC_BillerCallback
+    BillerSystem --- UC_RetryUnknown
+    BillerSystem --- UC_Reconciliation
+
+    UC_SendNotification --- NotificationGateway
+    UC_RetryNotification --- NotificationGateway
+
+    SystemScheduler --- UC_RetryUnknown
+    SystemScheduler --- UC_Reconciliation
+    SystemScheduler --- UC_RetryNotification
+
+    %% Relationships
+    UC_PayBill -.->|"<<include>>"| UC_Idempotency
+    UC_PayBill -.->|"<<include>>"| UC_FraudCheck
+    UC_PayBill -.->|"<<include>>"| UC_FeeCalc
+    UC_PayBill -.->|"<<include>>"| UC_HoldFunds
+    UC_PayBill -.->|"<<include>>"| UC_CallBiller
+    UC_PayBill -.->|"<<include>>"| UC_FinalizeCharge
+    UC_PayBill -.->|"<<include>>"| UC_SendNotification
+
+    UC_ReleaseHold -.->|"<<extend>>"| UC_PayBill
+    UC_HandleTimeout -.->|"<<extend>>"| UC_PayBill
+
+    UC_AgentPay -.->|"<<include>>"| UC_PayBill
+    UC_AgentPay -.->|"<<include>>"| UC_CreditCommission
+    UC_ApproveRefund -.->|"<<include>>"| UC_FinalizeCharge
