@@ -1,0 +1,52 @@
+services:
+  app:
+    build: .
+    container_name: paylink_api
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      DATABASE_URL: postgresql://paylink:${POSTGRES_PASSWORD:-paylink_pass}@db:5432/paylink_db
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me}
+      JWT_EXPIRES_IN: 1d
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  db:
+    image: postgres:16
+    container_name: paylink_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: paylink
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-paylink_pass}
+      POSTGRES_DB: paylink_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - paylink_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paylink -d paylink_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: paylink_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  paylink_pgdata:
