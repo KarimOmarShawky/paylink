@@ -1,6 +1,5 @@
 # PayLink Architecture
 
-> This document describes the target architecture for the final Phase 2 system. Some parts (event-driven Notifications and Reconciliation over Redis Streams) are design targets and are not fully implemented yet.
 
 ## 1. Architecture
 - Layered Modular Monolith: One application divided into clear modules.
