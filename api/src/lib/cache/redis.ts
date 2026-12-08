@@ -17,11 +17,9 @@ export class RedisConnectionProvider {
       lazyConnect: true,
       maxLoadingRetryTime: 3,
     });
+
     this.client.on('error', (err: Error) => {
       console.log('redis client error:', err.message);
-    });
-    this.client.connect().catch((err: Error) => {
-      console.log('redis connection to server error:', err.message);
     });
   }
 
