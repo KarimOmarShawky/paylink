@@ -1,7 +1,14 @@
 import express from 'express';
+import { generateCorrelationId } from './lib/correlation/correlationID';
+import { AppError } from './lib/error/error';
+import { globalErrorHandler } from './lib/error/error.handler';
+import { router } from './routes';
 
 export function createApp() {
   const app = express();
+
+  // Correlation ID first, so every later log line can carry it.
+  app.use(generateCorrelationId);
   app.use(express.json());
 
   app.get('/', (_req, res) => {
@@ -11,6 +18,16 @@ export function createApp() {
   app.get('/health', (_req, res) => {
     res.json({ status: 'ok' });
   });
+
+  app.use(router);
+
+  // Unknown routes get the same error shape as everything else.
+  app.use((_req, _res, next) => {
+    next(new AppError('Route not found', 404));
+  });
+
+  // Global error handler must be registered last.
+  app.use(globalErrorHandler);
 
   return app;
 }
