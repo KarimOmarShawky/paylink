@@ -20,10 +20,6 @@
 - Alternative A: Publish results without saving them.
 - Alternative B: Save results and retry failed publishing.
 - Trade-off: Saving results helps recover from application failures and prevents losing reconciliation results. However, it requires extra storage and retry handling.
-- Decision: Save reconciliation results before publishing events, then retry publishing if needed.
-- Alternative A: Publish results without saving them.
-- Alternative B: Save results and retry failed publishing.
-- Trade-off: Saving results helps recover from application failures and prevents losing reconciliation results. However, it requires extra storage and retry handling.
 ## Confirmed by the brief
 - Use a layered or hexagonal modular monolith first.
 - Have at least six modules with their own packages, tests, and public interfaces.
