@@ -28,7 +28,7 @@ export const withCache =
       }) as Response['json'];
 
       next();
-    } catch (error) {
+    } catch {
       // If Redis fails, continue without caching
       next();
     }

@@ -1,3 +1,4 @@
+
 module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'node',
@@ -5,7 +6,9 @@ module.exports = {
   testRegex: '.*\\.spec\\.ts$',
   collectCoverageFrom: ['src/**/*.ts', '!src/main.ts'],
   coverageDirectory: 'coverage',
-  // Imports written with a .js extension (ESM style) should resolve to the .ts file.
+
+  setupFiles: ['<rootDir>/jest.setup.js'],
+
   moduleNameMapper: {
     '^(\\.{1,2}/.*)\\.js$': '$1',
   },
