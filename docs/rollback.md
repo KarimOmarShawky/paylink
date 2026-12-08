@@ -3,7 +3,7 @@
 
 ## 1. Purpose
 
-This document explains how to roll back the PayLink API deployment if a new release causes errors or unexpected behavior.
+This document explains how to roll back the PayLink API to a previously working version if a new release causes errors or unexpected behavior.
 
 ## 2. When to Roll Back
 
@@ -13,47 +13,64 @@ Rollback may be required when:
 - Critical API endpoints return unexpected errors.
 - The application causes serious database or payment processing issues.
 
-## 3. Rollback Using Docker Image
+## 3. Rollback Using Docker Compose
 
-The deployment pipeline publishes the latest API image to GitHub Container Registry (GHCR).
+This project uses Docker Compose to build the API image locally from the repository Dockerfile.
 
-Before deploying a new release, record the currently working image tag or digest.
+Before deploying a new release, record the commit SHA of the last known-good version.
 
 To roll back:
 
-1. Identify the previously working image tag or digest.
-2. Update the deployment configuration to use that image instead of the latest image.
-3. Restart the API service.
+### Step 1: Identify the Known-Good Commit
 
-Example:
+Find the commit SHA of the last stable version.
 
-```bash
-docker pull ghcr.io/OWNER/REPOSITORY/api:PREVIOUS_TAG
-```
+### Step 2: Switch to the Stable Version
 
-Update the image in your deployment configuration:
-
-```yaml
-services:
-  api:
-    image: ghcr.io/OWNER/REPOSITORY/api:PREVIOUS_TAG
-```
-
-Then restart the service:
+From the repository root, run:
 
 ```bash
-docker compose up -d api
+git switch --detach <known-good-commit-sha>
 ```
 
-Replace `OWNER`, `REPOSITORY`, and `PREVIOUS_TAG` with the actual repository details and previously working image tag.
+### Step 3: Build the API Image Locally
+
+Move to the API directory:
+
+```bash
+cd api
+```
+
+Build the API service:
+
+```bash
+docker compose build app
+```
+
+### Step 4: Restart the API Service
+
+```bash
+docker compose up -d app
+```
 
 ## 4. Verify the Rollback
 
-After restarting:
+Check the running containers:
 
 ```bash
 docker compose ps
-docker compose logs api
+```
+
+Check the API logs:
+
+```bash
+docker compose logs --tail=100 app
+```
+
+Check the API health endpoint:
+
+```bash
+curl http://localhost:3000/health
 ```
 
 Verify that:
@@ -63,7 +80,7 @@ Verify that:
 
 ## 5. Database Considerations
 
-Rolling back the API image does not automatically reverse database migrations.
+Rolling back the API code does not automatically reverse database migrations.
 
 Before deployment:
 - Back up the database.
@@ -78,3 +95,11 @@ Never manually delete or modify production data as part of a rollback without an
 - Record the deployment failure and rollback reason.
 - Investigate the root cause.
 - Fix the issue and run tests before attempting another deployment.
+
+## 7. Important Notes
+
+- The API Docker Compose service name is `app`, not `api`.
+- The API image is built locally using Docker Compose.
+- This rollback procedure does not require pulling images from GHCR.
+- Always verify the API health endpoint after rollback.
+- After completing the rollback, return to the intended development branch when appropriate.
