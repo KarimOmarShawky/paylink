@@ -1,4 +1,5 @@
 import { Pool } from 'pg';
+import { DbExecutor } from '../../lib/db';
 import {
   Role,
   User,
@@ -30,13 +31,16 @@ export class UserRepository {
 
   // Create a new customer. Role, verification level and status
   // come from the database defaults: customer / basic / active.
-  async createUser(data: {
-    national_id: string;
-    full_name: string;
-    phone_number: string;
-    email: string;
-    password_hash: string;
-  }): Promise<User> {
+  async createUser(
+    data: {
+      national_id: string;
+      full_name: string;
+      phone_number: string;
+      email: string;
+      password_hash: string;
+    },
+    executor: DbExecutor = this.db,
+  ): Promise<User> {
     const query = `
       INSERT INTO users (
         national_id,
@@ -57,7 +61,7 @@ export class UserRepository {
       data.password_hash,
     ];
 
-    const result = await this.db.query<User>(query, values);
+    const result = await executor.query<User>(query, values);
 
     const user = result.rows[0];
 
