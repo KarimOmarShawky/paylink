@@ -24,7 +24,8 @@ CREATE TABLE services (
         CHECK (min_amount >= 0),
     max_amount NUMERIC(12, 2) NOT NULL
         CHECK (max_amount >= min_amount),
-    is_active BOOLEAN NOT NULL DEFAULT TRUE
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    UNIQUE (biller_id, service_type)
 );
 
 -- 3. Information required from the customer for each service
@@ -35,7 +36,8 @@ CREATE TABLE input_fields (
     field_name TEXT NOT NULL,
     label TEXT NOT NULL,
     validation_regex TEXT,
-    is_required BOOLEAN NOT NULL DEFAULT TRUE
+    is_required BOOLEAN NOT NULL DEFAULT TRUE,
+    UNIQUE (service_id, field_name)
 );
 
 -- Indexes for common catalog lookups

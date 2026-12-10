@@ -52,7 +52,9 @@ class FakeBillerRepository {
     return created;
   }
 
-  async findAll() { return this.billers; }
+  async findAll() {
+    return this.billers;
+  }
 
   async findById(id: string) {
     return this.billers.find((b) => b.id === id) ?? null;
@@ -108,11 +110,28 @@ class FakeBillerRepository {
   }
 
   async findActiveBillers() {
-    return this.billers.filter((b) => b.status === BillerStatus.Active);
+    return this.billers.filter(
+      (b) => b.status === BillerStatus.Active,
+    );
   }
 
   async findActiveServicesByBillerId(id: string) {
-    return this.services.filter((s) => s.biller_id === id && s.is_active);
+    return this.services.filter(
+      (s) => s.biller_id === id && s.is_active,
+    );
+  }
+
+  // New bulk methods used by getActiveCatalog().
+  async findActiveServicesByBillerIds(ids: string[]) {
+    return this.services.filter(
+      (s) => ids.includes(s.biller_id) && s.is_active,
+    );
+  }
+
+  async findInputFieldsByServiceIds(ids: string[]) {
+    return this.fields.filter(
+      (f) => ids.includes(f.service_id),
+    );
   }
 }
 
@@ -126,12 +145,14 @@ describe('BillerService catalog', () => {
   });
 
   it('rejects duplicate biller codes', async () => {
-    await expect(service.createBiller({
-      code: 'ELECTRO',
-      name: 'Duplicate',
-      protocol: BillerProtocol.RestJson,
-      timeout_seconds: 10,
-    })).rejects.toMatchObject({ statusCode: 409 });
+    await expect(
+      service.createBiller({
+        code: 'ELECTRO',
+        name: 'Duplicate',
+        protocol: BillerProtocol.RestJson,
+        timeout_seconds: 10,
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
   });
 
   it('creates a service only for an existing biller', async () => {
@@ -145,19 +166,23 @@ describe('BillerService catalog', () => {
 
     expect(created.biller_id).toBe('b1');
 
-    await expect(service.createService({
-      biller_id: 'missing',
-      service_type: 'x',
-      name: 'x',
-      min_amount: '1',
-      max_amount: '2',
-    })).rejects.toMatchObject({ statusCode: 404 });
+    await expect(
+      service.createService({
+        biller_id: 'missing',
+        service_type: 'x',
+        name: 'x',
+        min_amount: '1',
+        max_amount: '2',
+      }),
+    ).rejects.toMatchObject({ statusCode: 404 });
   });
 
   it('rejects service amount ranges where max is below min', async () => {
-    await expect(service.updateService('s1', {
-      max_amount: '4.00',
-    })).rejects.toMatchObject({ statusCode: 422 });
+    await expect(
+      service.updateService('s1', {
+        max_amount: '4.00',
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
   });
 
   it('creates an input field only for an existing service', async () => {
@@ -170,12 +195,14 @@ describe('BillerService catalog', () => {
 
     expect(created.service_id).toBe('s1');
 
-    await expect(service.createInputField({
-      service_id: 'missing',
-      field_name: 'x',
-      label: 'x',
-      is_required: true,
-    })).rejects.toMatchObject({ statusCode: 404 });
+    await expect(
+      service.createInputField({
+        service_id: 'missing',
+        field_name: 'x',
+        label: 'x',
+        is_required: true,
+      }),
+    ).rejects.toMatchObject({ statusCode: 404 });
   });
 
   it('returns only active billers and active services in the customer catalog', async () => {

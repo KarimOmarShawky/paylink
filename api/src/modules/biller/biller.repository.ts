@@ -335,4 +335,44 @@ export class BillerRepository {
     );
     return result.rows[0] ?? null;
   }
+
+  // Fetch active services for multiple billers in one query.
+  async findActiveServicesByBillerIds(
+    billerIds: string[],
+  ): Promise<Service[]> {
+    if (billerIds.length === 0) return [];
+
+    const query = `
+      SELECT
+        id, biller_id, service_type, name,
+        min_amount, max_amount, is_active
+      FROM services
+      WHERE biller_id = ANY($1::uuid[])
+        AND is_active = TRUE
+      ORDER BY name
+    `;
+
+    const result = await this.db.query<Service>(query, [billerIds]);
+    return result.rows;
+  }
+
+  // Fetch input fields for multiple services in one query.
+  async findInputFieldsByServiceIds(
+    serviceIds: string[],
+  ): Promise<InputField[]> {
+    if (serviceIds.length === 0) return [];
+
+    const query = `
+      SELECT
+        id, service_id, field_name, label,
+        validation_regex, is_required
+      FROM input_fields
+      WHERE service_id = ANY($1::uuid[])
+      ORDER BY field_name
+    `;
+
+    const result = await this.db.query<InputField>(query, [serviceIds]);
+    return result.rows;
+  }
+
 }

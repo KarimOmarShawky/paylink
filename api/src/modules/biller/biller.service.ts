@@ -109,15 +109,58 @@ export class BillerService {
   }
 
   // Customer-facing catalog contains only active billers and active services.
+ 
+  // Customer-facing catalog contains only active billers and active services.
   async getActiveCatalog(): Promise<CatalogBiller[]> {
     const billers = await this.billerRepository.findActiveBillers();
-    return Promise.all(billers.map(async (biller) => {
-      const services = await this.billerRepository.findActiveServicesByBillerId(biller.id);
-      const withFields = await Promise.all(services.map(async (service) => ({
+
+    if (billers.length === 0) return [];
+
+    const billerIds = billers.map((biller) => biller.id);
+
+    const services =
+      await this.billerRepository.findActiveServicesByBillerIds(billerIds);
+
+    if (services.length === 0) {
+      return billers.map((biller) => ({
+        ...biller,
+        services: [],
+      }));
+    }
+
+    const serviceIds = services.map((service) => service.id);
+
+    const inputFields =
+      await this.billerRepository.findInputFieldsByServiceIds(serviceIds);
+
+    const fieldsByService = new Map<string, InputField[]>();
+
+    for (const field of inputFields) {
+      const existing = fieldsByService.get(field.service_id) ?? [];
+      existing.push(field);
+      fieldsByService.set(field.service_id, existing);
+    }
+
+    const servicesByBiller = new Map<
+      string,
+      Array<Service & { input_fields: InputField[] }>
+    >();
+
+    for (const service of services) {
+      const existing = servicesByBiller.get(service.biller_id) ?? [];
+
+      existing.push({
         ...service,
-        input_fields: await this.billerRepository.findInputFieldsByServiceId(service.id),
-      })));
-      return { ...biller, services: withFields };
+        input_fields: fieldsByService.get(service.id) ?? [],
+      });
+
+      servicesByBiller.set(service.biller_id, existing);
+    }
+
+    return billers.map((biller) => ({
+      ...biller,
+      services: servicesByBiller.get(biller.id) ?? [],
     }));
   }
+
 }
