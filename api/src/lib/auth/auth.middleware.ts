@@ -3,9 +3,14 @@ import { AppRequest } from '../correlation/correlationID';
 import { AppError } from '../error/error';
 import { verifyAccessToken } from './jwt';
 
+export type AuthenticatedUser = {
+  id: string;
+  role: string;
+};
+
 // Request after requireAuth runs: req.user is the logged-in user.
 export type AuthRequest = AppRequest & {
-  user?: { id: string; role: string };
+  user?: AuthenticatedUser;
 };
 
 // Reject requests without a valid "Authorization: Bearer <token>" header.

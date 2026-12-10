@@ -4,6 +4,3 @@ CREATE TABLE wallets (
     created_at pg_catalog.timestamptz NOT NULL DEFAULT now(),
     updated_at pg_catalog.timestamptz NOT NULL DEFAULT now()
 );
-
-CREATE INDEX idx_wallets_user_id
-    ON wallets (user_id);

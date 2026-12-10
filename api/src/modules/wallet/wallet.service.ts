@@ -1,3 +1,4 @@
+import type { AuthenticatedUser } from '../../lib/auth/auth.middleware';
 import type { Database } from '../../lib/db';
 import { AppError } from '../../lib/error/error';
 import { logger } from '../../lib/logger/logger';
@@ -8,11 +9,6 @@ import {
 import { LedgerRepository } from '../ledger/ledger.repo';
 import { TopUpDTOType, TopUpResponseDTO } from './wallet.dto';
 import { WalletRepository } from './wallet.repo';
-
-export type AuthenticatedUser = {
-  id: string;
-  role: string;
-};
 
 export class WalletService {
   constructor(
