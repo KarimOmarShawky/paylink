@@ -1,0 +1,14 @@
+import { CreatePaymentDTOType } from './payments.dto';
+import { Payment } from './payments.model';
+
+// Nada's Fees module is not merged yet. When it is, pass its calculator
+// here instead of the default; the payment flow does not change.
+export type FeeCalculator = (
+  input: CreatePaymentDTOType,
+) => string | Promise<string>;
+
+export type BillerOutcome = 'completed' | 'failed' | 'unknown';
+
+// The Biller Integration module is not built yet. When it is, pass its
+// executor here instead of the simulation; the payment flow does not change.
+export type BillerExecutor = (payment: Payment) => Promise<BillerOutcome>;
