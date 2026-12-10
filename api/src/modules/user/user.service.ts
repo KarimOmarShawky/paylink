@@ -1,6 +1,8 @@
 import bcrypt from 'bcrypt';
 import { signAccessToken } from '../../lib/auth/jwt';
+import type { Database } from '../../lib/db';
 import { AppError } from '../../lib/error/error';
+import { WalletRepository } from '../wallet/wallet.repo';
 import {
   BlockUserDTOType,
   LoginDTOType,
@@ -21,7 +23,11 @@ const UNIQUE_VIOLATION = '23505';
 export class UserService {
   private readonly SALT_ROUNDS = 12;
 
-  constructor(private readonly userRepository: UserRepository) {}
+  constructor(
+    private readonly userRepository: UserRepository,
+    private readonly walletRepository: WalletRepository,
+    private readonly database: Pick<Database, 'transaction'>,
+  ) {}
 
   // Convert database User into a safe response DTO (no password hash).
   private toUserDTO(user: User): UserDTO {
@@ -41,19 +47,28 @@ export class UserService {
     };
   }
 
-  // Register a new customer (FR-1).
-  // TODO: FR-1 also creates an empty wallet. That needs the wallet
-  // module, and both inserts must run in one transaction.
+  // Register a new customer and create their empty wallet (FR-1).
+  // Both inserts use the same transaction client: if either fails,
+  // neither the user nor the wallet is saved.
   async register(data: RegisterUserDTOType): Promise<UserDTO> {
     const passwordHash = await bcrypt.hash(data.password, this.SALT_ROUNDS);
 
     try {
-      const user = await this.userRepository.createUser({
-        national_id: data.nationalId,
-        full_name: data.fullName,
-        phone_number: data.phoneNumber,
-        email: data.email,
-        password_hash: passwordHash,
+      const user = await this.database.transaction(async (client) => {
+        const createdUser = await this.userRepository.createUser(
+          {
+            national_id: data.nationalId,
+            full_name: data.fullName,
+            phone_number: data.phoneNumber,
+            email: data.email,
+            password_hash: passwordHash,
+          },
+          client,
+        );
+
+        await this.walletRepository.createWallet(createdUser.id, client);
+
+        return createdUser;
       });
 
       return this.toUserDTO(user);

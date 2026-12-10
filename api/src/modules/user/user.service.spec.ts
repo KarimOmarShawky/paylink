@@ -75,6 +75,44 @@ class FakeRepo {
   }
 }
 
+class FakeWalletRepo {
+  wallets: { id: string; user_id: string }[] = [];
+  failCreate = false;
+
+  async createWallet(userId: string) {
+    if (this.failCreate) {
+      throw new Error('wallet creation failed');
+    }
+
+    const wallet = {
+      id: `w${this.wallets.length + 1}`,
+      user_id: userId,
+    };
+    this.wallets.push(wallet);
+    return wallet;
+  }
+}
+
+class FakeDatabase {
+  constructor(
+    private readonly userRepo: FakeRepo,
+    private readonly walletRepo: FakeWalletRepo,
+  ) {}
+
+  async transaction<T>(work: (client: never) => Promise<T>): Promise<T> {
+    const usersBefore = [...this.userRepo.users];
+    const walletsBefore = [...this.walletRepo.wallets];
+
+    try {
+      return await work(undefined as never);
+    } catch (err) {
+      this.userRepo.users = usersBefore;
+      this.walletRepo.wallets = walletsBefore;
+      throw err;
+    }
+  }
+}
+
 const registerData: RegisterUserDTOType = {
   nationalId: '29901011234567',
   fullName: 'Karim Omar',
@@ -86,11 +124,17 @@ const registerData: RegisterUserDTOType = {
 
 describe('UserService', () => {
   let repo: FakeRepo;
+  let walletRepo: FakeWalletRepo;
   let service: UserService;
 
   beforeEach(() => {
     repo = new FakeRepo();
-    service = new UserService(repo as never);
+    walletRepo = new FakeWalletRepo();
+    service = new UserService(
+      repo as never,
+      walletRepo as never,
+      new FakeDatabase(repo, walletRepo) as never,
+    );
   });
 
   it('registers a user with hashed password', async () => {
@@ -101,6 +145,22 @@ describe('UserService', () => {
     expect(
       await bcrypt.compare('secret123', repo.users[0].password_hash),
     ).toBe(true);
+  });
+
+  it('creates an empty wallet with the user', async () => {
+    const dto = await service.register(registerData);
+
+    expect(walletRepo.wallets).toEqual([{ id: 'w1', user_id: dto.id }]);
+  });
+
+  it('rolls back the user when wallet creation fails', async () => {
+    walletRepo.failCreate = true;
+
+    await expect(service.register(registerData)).rejects.toThrow(
+      'wallet creation failed',
+    );
+    expect(repo.users).toEqual([]);
+    expect(walletRepo.wallets).toEqual([]);
   });
 
   it('rejects duplicate email with 409', async () => {
