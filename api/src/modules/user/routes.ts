@@ -5,13 +5,20 @@ import {
 } from '../../lib/auth/auth.middleware';
 import { Database } from '../../lib/db';
 import { idempotencyMiddleware } from '../../lib/idempotency/idempotency';
+import { WalletRepository } from '../wallet/wallet.repo';
 import { UserController } from './user.controller';
 import { UserRepository } from './user.repository';
 import { UserService } from './user.service';
 
-// Wire the user module: repository -> service -> controller.
-const userRepository = new UserRepository(Database.getInstance().getPool());
-const userService = new UserService(userRepository);
+// Wire the user module: repositories -> service -> controller.
+const database = Database.getInstance();
+const userRepository = new UserRepository(database.getPool());
+const walletRepository = new WalletRepository(database.getPool());
+const userService = new UserService(
+  userRepository,
+  walletRepository,
+  database,
+);
 const userController = new UserController(userService);
 
 export const userRoutes = Router();
@@ -33,6 +40,7 @@ userRoutes.get(
   requireRole('support', 'admin'),
   userController.getUser,
 );
+
 // Staff only: upgrading, blocking and unblocking are support/admin actions.
 userRoutes.post(
   '/:id/upgrade',
