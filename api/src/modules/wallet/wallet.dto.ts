@@ -13,8 +13,8 @@ export const TopUpDTO = z.object({
   amount: z
     .string()
     .trim()
-    .regex(/^(0|[1-9]\d*)(\.\d{1,2})?$/, 'Amount must be a valid decimal')
-    .refine((amount) => Number(amount) > 0, 'Amount must be greater than zero'),
+    .regex(/^(0|[1-9]\d{0,16})(\.\d{1,2})?$/, 'Amount must be a valid decimal')
+    .refine((amount) => /[1-9]/.test(amount), 'Amount must be greater than zero'),
   method: z.enum(TopUpMethod),
 });
 

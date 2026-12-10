@@ -1,8 +1,6 @@
 import { AppError } from '../../lib/error/error';
+import type { AuthenticatedUser } from '../../lib/auth/auth.middleware';
 import { WalletRepository } from '../wallet/wallet.repo';
-import {
-  AuthenticatedUser,
-} from '../wallet/wallet.service';
 import {
   BalanceResponseDTO,
   HistoryEntryDTO,
