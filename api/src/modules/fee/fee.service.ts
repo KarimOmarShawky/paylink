@@ -1,0 +1,343 @@
+import { AppError } from '../../lib/error/error';
+import { logger } from '../../lib/logger/logger';
+import {
+  CalculateFeeDTOType,
+  CalculateFeeResponseDTO,
+  CreatePromotionDTOType,
+  FeePromotionDTO,
+  FeeRuleDTO,
+  UpdateFeeRuleDTOType,
+} from './fee.dto';
+import { FeeModel, FeePromotion, FeeRule } from './fee.model';
+import { FeeRepository, UpdateFeeRuleRecord } from './fee.repo';
+
+const MONEY_SCALE = 2;
+const RATE_SCALE = 4;
+const PERCENT_DIVISOR = 1_000_000n;
+const FRACTION_DIVISOR = 10_000n;
+
+function parseScaledDecimal(value: string, scale: number): bigint {
+  const normalized = value.trim();
+  if (!/^\d+(\.\d+)?$/.test(normalized)) {
+    throw new AppError(`Invalid decimal value: ${value}`, 422);
+  }
+
+  const [intPart = '0', fracPart = ''] = normalized.split('.');
+  if (fracPart.length > scale) {
+    throw new AppError(`Decimal value ${value} exceeds ${scale} decimal places`,422,);
+  }
+
+  return (
+    BigInt(intPart) * 10n ** BigInt(scale) +
+    BigInt(fracPart.padEnd(scale, '0'))
+  );
+}
+
+function parseMoneyToPiasters(value: string): bigint {
+  return parseScaledDecimal(value, MONEY_SCALE);
+}
+
+function formatPiastersToMoney(piasters: bigint): string {
+  const whole = piasters / 100n;
+  const fraction = piasters % 100n;
+  return `${whole}.${fraction.toString().padStart(2, '0')}`;
+}
+
+function multiplyAndRoundHalfUp(
+  piasters: bigint,
+  rateScaled: bigint,
+  divisor: bigint,
+): bigint {
+  return (piasters * rateScaled + divisor / 2n) / divisor;
+}
+
+export interface FeeCalculationStrategy {
+  calculateFeePiasters(amountPiasters: bigint): bigint;
+}
+
+export class FixedFeeStrategy implements FeeCalculationStrategy {
+  constructor(private readonly fixedAmountPiasters: bigint) {}
+
+  calculateFeePiasters(_amountPiasters: bigint): bigint {
+    return this.fixedAmountPiasters;
+  }
+}
+
+export class PercentageFeeStrategy implements FeeCalculationStrategy {
+  constructor(
+    private readonly percentageRateScaled: bigint,
+    private readonly minFeePiasters: bigint,
+  ) {}
+
+  calculateFeePiasters(amountPiasters: bigint): bigint {
+    const percentageFee = multiplyAndRoundHalfUp(
+      amountPiasters,
+      this.percentageRateScaled,
+      PERCENT_DIVISOR,
+    );
+
+    return percentageFee < this.minFeePiasters
+      ? this.minFeePiasters
+      : percentageFee;
+  }
+}
+
+export class TieredFeeStrategy implements FeeCalculationStrategy {
+  constructor(
+    private readonly thresholdPiasters: bigint,
+    private readonly lowerTierFeePiasters: bigint,
+    private readonly upperTierFeePiasters: bigint,
+  ) {}
+
+  calculateFeePiasters(amountPiasters: bigint): bigint {
+    return amountPiasters <= this.thresholdPiasters
+      ? this.lowerTierFeePiasters
+      : this.upperTierFeePiasters;
+  }
+}
+
+export class PromotionFeeStrategy implements FeeCalculationStrategy {
+  constructor(
+    private readonly baseStrategy: FeeCalculationStrategy,
+    private readonly promotionActive: boolean,
+  ) {}
+
+  calculateFeePiasters(amountPiasters: bigint): bigint {
+    if (this.promotionActive) {
+      return 0n;
+    }
+
+    return this.baseStrategy.calculateFeePiasters(amountPiasters);
+  }
+}
+
+export class FeeService {
+  constructor(private readonly feeRepository: FeeRepository) {}
+
+  private toFeeRuleDTO(rule: FeeRule): FeeRuleDTO {
+    return {
+      id: rule.id,
+      serviceType: rule.service_type,
+      billerCode: rule.biller_code,
+      feeModel: rule.fee_model,
+      fixedAmount: rule.fixed_amount,
+      percentageRate: rule.percentage_rate,
+      minFee: rule.min_fee,
+      tierThreshold: rule.tier_threshold,
+      lowerTierFee: rule.lower_tier_fee,
+      upperTierFee: rule.upper_tier_fee,
+      commissionRate: rule.commission_rate,
+      isActive: rule.is_active,
+      createdAt: rule.created_at,
+      updatedAt: rule.updated_at,
+    };
+  }
+
+  private toFeePromotionDTO(promotion: FeePromotion): FeePromotionDTO {
+    return {
+      id: promotion.id,
+      billerCode: promotion.biller_code,
+      serviceType: promotion.service_type,
+      startAt: promotion.start_at,
+      endAt: promotion.end_at,
+      isActive: promotion.is_active,
+      createdAt: promotion.created_at,
+      updatedAt: promotion.updated_at,
+    };
+  }
+
+  private buildStrategy(rule: FeeRule): FeeCalculationStrategy {
+    switch (rule.fee_model) {
+      case FeeModel.Fixed: {
+        if (rule.fixed_amount === null) {
+          throw new AppError('Fixed fee rule is missing fixedAmount', 422);
+        }
+        return new FixedFeeStrategy(parseMoneyToPiasters(rule.fixed_amount));
+      }
+      case FeeModel.Percentage: {
+        if (rule.percentage_rate === null || rule.min_fee === null) {
+          throw new AppError(
+            'Percentage fee rule requires percentageRate and minFee',
+            422,
+          );
+        }
+        return new PercentageFeeStrategy(
+          parseScaledDecimal(rule.percentage_rate, RATE_SCALE),
+          parseMoneyToPiasters(rule.min_fee),
+        );
+      }
+      case FeeModel.Tiered: {
+        if (
+          rule.tier_threshold === null ||
+          rule.lower_tier_fee === null ||
+          rule.upper_tier_fee === null
+        ) {
+          throw new AppError(
+            'Tiered fee rule requires tierThreshold, lowerTierFee, and upperTierFee',
+            422,
+          );
+        }
+        return new TieredFeeStrategy(
+          parseMoneyToPiasters(rule.tier_threshold),
+          parseMoneyToPiasters(rule.lower_tier_fee),
+          parseMoneyToPiasters(rule.upper_tier_fee),
+        );
+      }
+    }
+  }
+
+  private validateMergedRule(rule: UpdateFeeRuleRecord): void {
+    const dummyRule: FeeRule = {
+      id: '',
+      service_type: '',
+      biller_code: null,
+      ...rule,
+      created_at: new Date(),
+      updated_at: new Date(),
+    };
+    this.buildStrategy(dummyRule);
+    parseScaledDecimal(rule.commission_rate, RATE_SCALE);
+  }
+
+  calculateAgentCommission(feeAmount: string, commissionRate: string): string {
+    const feePiasters = parseMoneyToPiasters(feeAmount);
+    const rateScaled = parseScaledDecimal(commissionRate, RATE_SCALE);
+    const commissionPiasters = multiplyAndRoundHalfUp(
+      feePiasters,
+      rateScaled,
+      FRACTION_DIVISOR,
+    );
+
+    return formatPiastersToMoney(commissionPiasters);
+  }
+
+  async calculateFee(
+    data: CalculateFeeDTOType,
+  ): Promise<CalculateFeeResponseDTO> {
+    const billerCode = data.billerCode ?? null;
+    const rule = await this.feeRepository.findActiveRule(
+      data.serviceType,
+      billerCode,
+    );
+
+    if (!rule) {
+      throw new AppError('Fee rule not found for service type', 404);
+    }
+
+    const evaluatedAt = data.at ? new Date(data.at) : new Date();
+    const promotion = billerCode
+      ? await this.feeRepository.findActivePromotion(
+          billerCode,
+          data.serviceType,
+          evaluatedAt,
+        )
+      : null;
+
+    const baseStrategy = this.buildStrategy(rule);
+    const promotionApplied = promotion !== null;
+    const strategy = new PromotionFeeStrategy(baseStrategy, promotionApplied);
+
+    const billAmountPiasters = parseMoneyToPiasters(data.amount);
+    const feePiasters = strategy.calculateFeePiasters(billAmountPiasters);
+    const totalPiasters = billAmountPiasters + feePiasters;
+
+    const feeAmount = formatPiastersToMoney(feePiasters);
+    const commissionAmount = data.isAgentAssisted
+      ? this.calculateAgentCommission(feeAmount, rule.commission_rate)
+      : '0.00';
+
+    return {
+      serviceType: data.serviceType,
+      billerCode,
+      billAmount: formatPiastersToMoney(billAmountPiasters),
+      feeAmount,
+      totalAmount: formatPiastersToMoney(totalPiasters),
+      commissionAmount,
+      promotionApplied,
+      feeModel: rule.fee_model,
+    };
+  }
+
+  async listRules(): Promise<FeeRuleDTO[]> {
+    const rules = await this.feeRepository.listRules();
+    return rules.map((rule) => this.toFeeRuleDTO(rule));
+  }
+
+  async updateRule(
+    id: string,
+    data: UpdateFeeRuleDTOType,
+  ): Promise<FeeRuleDTO> {
+    const existing = await this.feeRepository.findRuleById(id);
+
+    if (!existing) {
+      throw new AppError('Fee rule not found', 404);
+    }
+
+    const merged: UpdateFeeRuleRecord = {
+      fee_model: data.feeModel ?? existing.fee_model,
+      fixed_amount:
+        data.fixedAmount !== undefined
+          ? data.fixedAmount
+          : existing.fixed_amount,
+      percentage_rate:
+        data.percentageRate !== undefined
+          ? data.percentageRate
+          : existing.percentage_rate,
+      min_fee: data.minFee !== undefined ? data.minFee : existing.min_fee,
+      tier_threshold:
+        data.tierThreshold !== undefined
+          ? data.tierThreshold
+          : existing.tier_threshold,
+      lower_tier_fee:
+        data.lowerTierFee !== undefined
+          ? data.lowerTierFee
+          : existing.lower_tier_fee,
+      upper_tier_fee:
+        data.upperTierFee !== undefined
+          ? data.upperTierFee
+          : existing.upper_tier_fee,
+      commission_rate: data.commissionRate ?? existing.commission_rate,
+      is_active: data.isActive ?? existing.is_active,
+    };
+
+    this.validateMergedRule(merged);
+
+    const updated = await this.feeRepository.updateRule(id, merged);
+
+    if (!updated) {
+      throw new AppError('Fee rule not found', 404);
+    }
+
+    logger.info('Fee rule updated', {
+      feeRuleId: updated.id,
+      serviceType: updated.service_type,
+      feeModel: updated.fee_model,
+    });
+
+    return this.toFeeRuleDTO(updated);
+  }
+
+  async listPromotions(): Promise<FeePromotionDTO[]> {
+    const promotions = await this.feeRepository.listPromotions();
+    return promotions.map((promotion) => this.toFeePromotionDTO(promotion));
+  }
+
+  async createPromotion(
+    data: CreatePromotionDTOType,
+  ): Promise<FeePromotionDTO> {
+    const promotion = await this.feeRepository.createPromotion({
+      biller_code: data.billerCode,
+      service_type: data.serviceType ?? null,
+      start_at: new Date(data.startAt),
+      end_at: new Date(data.endAt),
+    });
+
+    logger.info('Fee promotion created', {
+      promotionId: promotion.id,
+      billerCode: promotion.biller_code,
+      serviceType: promotion.service_type,
+    });
+
+    return this.toFeePromotionDTO(promotion);
+  }
+}
