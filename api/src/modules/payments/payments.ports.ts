@@ -1,3 +1,4 @@
+import type { AuthenticatedUser } from '../../lib/auth/auth.middleware';
 import { CreatePaymentDTOType } from './payments.dto';
 import { Payment } from './payments.model';
 
@@ -5,6 +6,7 @@ import { Payment } from './payments.model';
 // here instead of the default; the payment flow does not change.
 export type FeeCalculator = (
   input: CreatePaymentDTOType,
+  authUser?: AuthenticatedUser,
 ) => string | Promise<string>;
 
 export type BillerOutcome = 'completed' | 'failed' | 'unknown';

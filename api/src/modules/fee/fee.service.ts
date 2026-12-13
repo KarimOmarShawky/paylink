@@ -308,6 +308,35 @@ export class FeeService {
       throw new AppError('Fee rule not found', 404);
     }
 
+    logger.info('Fee rule audit', {
+      action: 'FEE_RULE_UPDATED',
+      feeRuleId: updated.id,
+      serviceType: updated.service_type,
+      billerCode: updated.biller_code,
+      before: {
+        feeModel: existing.fee_model,
+        fixedAmount: existing.fixed_amount,
+        percentageRate: existing.percentage_rate,
+        minFee: existing.min_fee,
+        tierThreshold: existing.tier_threshold,
+        lowerTierFee: existing.lower_tier_fee,
+        upperTierFee: existing.upper_tier_fee,
+        commissionRate: existing.commission_rate,
+        isActive: existing.is_active,
+      },
+      after: {
+        feeModel: updated.fee_model,
+        fixedAmount: updated.fixed_amount,
+        percentageRate: updated.percentage_rate,
+        minFee: updated.min_fee,
+        tierThreshold: updated.tier_threshold,
+        lowerTierFee: updated.lower_tier_fee,
+        upperTierFee: updated.upper_tier_fee,
+        commissionRate: updated.commission_rate,
+        isActive: updated.is_active,
+      },
+    });
+    
     logger.info('Fee rule updated', {
       feeRuleId: updated.id,
       serviceType: updated.service_type,

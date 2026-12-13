@@ -25,14 +25,19 @@ export class FeeController {
   constructor(private readonly feeService: FeeService) {}
 
   // POST /fees/calculate
+  // POST /fees/calculate
   calculateFee = async (
     req: AuthRequest,
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const data = parse(CalculateFeeDTO, req.body);
-      const result = await this.feeService.calculateFee(data);
+      const parsed = parse(CalculateFeeDTO, req.body);
+      const { at: _ignoredAt, ...safeBody } = parsed;
+      const result = await this.feeService.calculateFee({
+        ...safeBody,
+        at: new Date().toISOString(),
+      });
 
       res.status(200).json(result);
     } catch (err) {
@@ -42,13 +47,16 @@ export class FeeController {
 
   // GET /fees/rules
   listRules = async (
-    _req: AuthRequest,
+    req: AuthRequest,
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
     try {
       const rules = await this.feeService.listRules();
-      res.status(200).json(rules);
+      const isAdmin = req.user?.role === 'admin';
+      const sanitizedRules = isAdmin
+        ? rules : rules.map(({ commissionRate: _omitted, ...publicRule }) => publicRule);
+      res.status(200).json(sanitizedRules);
     } catch (err) {
       next(err);
     }
