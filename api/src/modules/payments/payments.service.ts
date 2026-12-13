@@ -48,7 +48,7 @@ export class PaymentsService {
     private readonly executeAtBiller: BillerExecutor = simulatedBiller,
     private readonly queryBillerStatus: BillerStatusQuery = simulatedBillerStatusQuery,
     private readonly config: PaymentConfig = PAYMENT_CONFIG,
-  ) {}
+  ) { }
 
   async createPayment(
     authUser: AuthenticatedUser,
@@ -79,7 +79,7 @@ export class PaymentsService {
       return this.toDTO(existingPayment, balance);
     }
 
-    const calculatedFee = await this.calculateFee(data);
+    const calculatedFee = await this.calculateFee(data, authUser);
     if (!/^(0|[1-9]\d{0,16})(\.\d{1,2})?$/.test(calculatedFee)) {
       throw new AppError(
         'Fee calculation returned an invalid amount',
@@ -377,11 +377,11 @@ export class PaymentsService {
       const resolvable =
         payment.status === PaymentStatus.FundsHeld
           ? await this.move(
-              client,
-              payment,
-              PaymentStatus.Unknown,
-              'Recovered stuck payment before resolution',
-            )
+            client,
+            payment,
+            PaymentStatus.Unknown,
+            'Recovered stuck payment before resolution',
+          )
           : payment;
       const current = await this.settleOutcome(
         client,
@@ -555,7 +555,6 @@ export class PaymentsService {
     outcome: BillerOutcome,
   ): Promise<Payment> {
     if (outcome === 'completed') {
-      // Charge: the held money leaves for good.
       await this.ledgerRepository.insertEntry(client, {
         wallet_id: walletId,
         type: LedgerEntryType.Charge,
@@ -563,6 +562,17 @@ export class PaymentsService {
         amount: negateMoney(payment.total_amount),
         reference: payment.reference,
       });
+
+      if (toPiasters(payment.fee_amount) > 0n) {
+        await this.ledgerRepository.insertEntry(client, {
+          wallet_id: walletId,
+          type: LedgerEntryType.Fee,
+          bucket: BalanceBucket.Held,
+          amount: '0.00',
+          reference: payment.reference,
+        });
+      }
+
       return this.move(client, payment, PaymentStatus.Completed, null);
     }
 
@@ -698,16 +708,16 @@ export class PaymentsService {
     const unknownSchedule =
       to === PaymentStatus.Unknown
         ? (() => {
-            const unknownSince = payment.unknown_since ?? new Date();
-            const firstDelay = this.config.unknownRequeryDelaysMinutes[0];
-            return {
-              unknownSince,
-              nextRequeryAt:
-                firstDelay === undefined
-                  ? null
-                  : new Date(unknownSince.getTime() + firstDelay * 60_000),
-            };
-          })()
+          const unknownSince = payment.unknown_since ?? new Date();
+          const firstDelay = this.config.unknownRequeryDelaysMinutes[0];
+          return {
+            unknownSince,
+            nextRequeryAt:
+              firstDelay === undefined
+                ? null
+                : new Date(unknownSince.getTime() + firstDelay * 60_000),
+          };
+        })()
         : undefined;
     const updated = await this.paymentsRepository.updateStatus(
       client,
