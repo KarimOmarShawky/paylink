@@ -1,3 +1,4 @@
+
 import {
   BalanceBucket,
   LedgerEntry,
@@ -17,7 +18,6 @@ const owner = { id: 'user-1', role: 'customer' };
 const otherOwner = { id: 'user-2', role: 'customer' };
 const support = { id: 'support-1', role: 'support' };
 
-// Records row-lock order so tests can prove wallet locks before payment.
 const lockOrder: string[] = [];
 
 class FakeWalletRepo {
@@ -120,8 +120,6 @@ class FakePaymentsRepo {
     this.payments.push(payment);
     if (this.failNextCreateWith23505) {
       this.failNextCreateWith23505 = false;
-      // A concurrent insert won the unique (user_id, idempotency_key)
-      // race; Postgres reports 23505 to the loser.
       throw Object.assign(new Error('duplicate key'), { code: '23505' });
     }
     return payment;
@@ -272,7 +270,7 @@ describe('PaymentsService', () => {
     );
 
     lockOrder.length = 0;
-    // Start with 500.00 available, like a wallet top-up.
+
     await ledgerRepo.insertEntry(undefined, {
       wallet_id: 'wallet-1',
       type: LedgerEntryType.TopUp,
@@ -280,6 +278,7 @@ describe('PaymentsService', () => {
       amount: '500.00',
       reference: 'topup:card',
     });
+
     await ledgerRepo.insertEntry(undefined, {
       wallet_id: 'wallet-2',
       type: LedgerEntryType.TopUp,
@@ -309,6 +308,44 @@ describe('PaymentsService', () => {
 
     expect(result.status).toBe(PaymentStatus.Unknown);
     expect(result.balance).toEqual({ available: '297.50', held: '202.50' });
+  });
+
+  it('does not execute the payment again during unknown recovery', async () => {
+    let executionCalls = 0;
+    let statusQueryCalls = 0;
+
+    service = new PaymentsService(
+      paymentsRepo as never,
+      new FakeWalletRepo() as never,
+      ledgerRepo as never,
+      new FakeDatabase() as never,
+      () => '2.50',
+      async () => {
+        executionCalls += 1;
+        return 'unknown';
+      },
+      async () => {
+        statusQueryCalls += 1;
+        return 'unknown';
+      },
+    );
+
+    await pay('1239999');
+
+    const stored = paymentsRepo.payments[0];
+    if (!stored) throw new Error('payment missing');
+
+    stored.next_requery_at = new Date(Date.now() - 1_000);
+
+    await service.runRecoverySweep();
+
+    stored.next_requery_at = new Date(Date.now() - 1_000);
+
+    await service.runRecoverySweep();
+
+    expect(executionCalls).toBe(1);
+    expect(statusQueryCalls).toBe(2);
+    expect(stored.status).toBe(PaymentStatus.Unknown);
   });
 
   it('rejects when the available balance cannot cover the total', async () => {
@@ -367,11 +404,13 @@ describe('PaymentsService', () => {
 
   it('resolves an unknown payment once and ignores a repeat resolution', async () => {
     const unknown = await pay('1239999');
+
     const resolved = await service.resolveUnknown(
       support,
       unknown.reference,
       'failed',
     );
+
     const repeated = await service.resolveUnknown(
       support,
       unknown.reference,
@@ -386,6 +425,7 @@ describe('PaymentsService', () => {
 
   it('same idempotency key for two users creates two separate payments', async () => {
     const first = await pay('123456', '200.00', 'shared-key');
+
     const second = await service.createPayment(otherOwner, 'shared-key', {
       billerCode: 'electroco',
       serviceCode: 'electricity',
@@ -400,9 +440,11 @@ describe('PaymentsService', () => {
 
   it('same idempotency key with a different body is a 409, not the old payment', async () => {
     await pay('123456', '200.00', 'key-body');
+
     await expect(pay('123456', '100.00', 'key-body')).rejects.toMatchObject({
       statusCode: 409,
     });
+
     expect(paymentsRepo.payments).toHaveLength(1);
   });
 
@@ -416,7 +458,9 @@ describe('PaymentsService', () => {
 
   it('a 23505 insert race returns the winning payment instead of a 500', async () => {
     paymentsRepo.failNextCreateWith23505 = true;
+
     const result = await pay('123456', '200.00', 'key-race');
+
     expect(result.reference).toBe(paymentsRepo.payments[0]?.reference);
     expect(paymentsRepo.payments).toHaveLength(1);
   });
@@ -432,9 +476,12 @@ describe('PaymentsService', () => {
       async () => 'unknown',
       { ...loadPaymentConfig({}), billerTimeoutMs: 10 },
     );
+
     const result = await pay('123456');
+
     expect(result.status).toBe(PaymentStatus.Unknown);
     expect(result.balance).toEqual({ available: '297.50', held: '202.50' });
+
     const stored = paymentsRepo.payments[0];
     expect(stored?.unknown_since).not.toBeNull();
     expect(stored?.next_requery_at).not.toBeNull();
@@ -442,44 +489,54 @@ describe('PaymentsService', () => {
 
   it('recovery sweep moves a stuck sent_to_biller payment to unknown', async () => {
     const unknown = await pay('1239999');
+
     const stored = paymentsRepo.payments[0];
     if (!stored) throw new Error('payment missing');
-    // Simulate a process that died after the hold transaction.
+
     stored.status = PaymentStatus.SentToBiller;
     stored.unknown_since = null;
     stored.next_requery_at = null;
     stored.updated_at = new Date(Date.now() - 10 * 60_000);
 
     const recovered = await service.recoverStuckPayments();
+
     expect(recovered).toBe(1);
     expect(stored.status).toBe(PaymentStatus.Unknown);
     expect(stored.next_requery_at).not.toBeNull();
+
     const details = await service.getPayment(owner, unknown.reference);
     expect(details.balance).toEqual({ available: '297.50', held: '202.50' });
   });
 
   it('resolveUnknown needs support/admin and accepts stuck sent_to_biller', async () => {
     const unknown = await pay('1239999');
+
     await expect(
       service.resolveUnknown(owner, unknown.reference, 'failed'),
     ).rejects.toMatchObject({ statusCode: 403 });
 
     const stored = paymentsRepo.payments[0];
     if (!stored) throw new Error('payment missing');
+
     stored.status = PaymentStatus.SentToBiller;
+
     const resolved = await service.resolveUnknown(
       support,
       unknown.reference,
       'failed',
     );
+
     expect(resolved.status).toBe(PaymentStatus.Refunded);
     expect(resolved.balance).toEqual({ available: '500.00', held: '0.00' });
   });
 
   it('locks wallet before payment when resolving (no deadlock order)', async () => {
     const unknown = await pay('1239999');
+
     lockOrder.length = 0;
+
     await service.resolveUnknown(support, unknown.reference, 'completed');
+
     expect(lockOrder).toEqual(['wallet', 'payment']);
   });
 
@@ -493,24 +550,71 @@ describe('PaymentsService', () => {
       async () => 'unknown',
       async () => 'completed',
     );
+
     await pay('123456');
+
     const stored = paymentsRepo.payments[0];
     if (!stored) throw new Error('payment missing');
+
     stored.next_requery_at = new Date(Date.now() - 1_000);
 
     const processed = await service.processDueUnknownRequeries();
+
     expect(processed).toBe(1);
     expect(stored.status).toBe(PaymentStatus.Completed);
     expect(stored.next_requery_at).toBeNull();
   });
 
+  it('retries a failed status query without executing the payment again', async () => {
+    let executionCalls = 0;
+    let statusQueryCalls = 0;
+
+    service = new PaymentsService(
+      paymentsRepo as never,
+      new FakeWalletRepo() as never,
+      ledgerRepo as never,
+      new FakeDatabase() as never,
+      () => '2.50',
+      async () => {
+        executionCalls++;
+        return 'unknown';
+      },
+      async () => {
+        statusQueryCalls++;
+
+        if (statusQueryCalls === 1) {
+          throw new Error('Temporary network error');
+        }
+
+        return 'completed';
+      },
+    );
+
+    await pay('123456');
+
+    const stored = paymentsRepo.payments[0];
+    if (!stored) throw new Error('payment missing');
+
+    stored.next_requery_at = new Date(Date.now() - 1_000);
+
+    const processed = await service.processDueUnknownRequeries();
+
+    expect(processed).toBe(1);
+    expect(executionCalls).toBe(1);
+    expect(statusQueryCalls).toBe(2);
+    expect(stored.status).toBe(PaymentStatus.Completed);
+  });
+
   it('unknown re-query with no answer schedules the next 1/5/15 delay', async () => {
     const unknown = await pay('1239999');
+
     const stored = paymentsRepo.payments[0];
     if (!stored?.unknown_since) throw new Error('payment missing');
+
     stored.next_requery_at = new Date(Date.now() - 1_000);
 
     await service.processDueUnknownRequeries();
+
     expect(stored.status).toBe(PaymentStatus.Unknown);
     expect(stored.requery_attempts).toBe(1);
     expect(stored.next_requery_at?.getTime()).toBe(
@@ -525,10 +629,22 @@ describe('PaymentsService', () => {
       PAYMENT_BASIC_DAILY_LIMIT: '1000.00',
       BILLER_TIMEOUT_MS: '3000',
       PAYMENT_UNKNOWN_REQUERY_DELAYS_MINUTES: '1,5,15',
+      PAYMENT_STATUS_RETRY_ATTEMPTS: '5',
+      PAYMENT_STATUS_RETRY_DELAY_MS: '200',
+      PAYMENT_STATUS_RETRYABLE_ERROR_CODES: 'ECONNRESET,ETIMEDOUT',
     } as NodeJS.ProcessEnv);
+
     expect(config.minAmount).toBe('10.00');
     expect(config.basicDailyLimit).toBe('1000.00');
     expect(config.billerTimeoutMs).toBe(3000);
     expect(config.unknownRequeryDelaysMinutes).toEqual([1, 5, 15]);
+    expect(config.statusRetryAttempts).toBe(5);
+    expect(config.statusRetryDelayMs).toBe(200);
+    expect(config.statusRetryableErrorCodes).toEqual([
+      'ECONNRESET',
+      'ETIMEDOUT',
+    ]);
   });
 });
+
+

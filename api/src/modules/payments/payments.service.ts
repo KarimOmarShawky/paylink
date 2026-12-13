@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { PoolClient } from 'pg';
+import { RetryCommand } from '../../lib/command/retry.command';
 import type { AuthenticatedUser } from '../../lib/auth/auth.middleware';
 import type { Database } from '../../lib/db';
 import { AppError } from '../../lib/error/error';
@@ -454,7 +455,24 @@ export class PaymentsService {
     for (const payment of due) {
       let outcome: BillerOutcome;
       try {
-        outcome = await this.withBillerTimeout(this.queryBillerStatus(payment));
+        outcome = await new RetryCommand(
+          {
+            execute: () =>
+              this.withBillerTimeout(this.queryBillerStatus(payment)),
+          },
+          this.config.statusRetryAttempts,
+          this.config.statusRetryDelayMs,
+          (error) => {
+            if (!(error instanceof Error)) return false;
+
+            const code = (error as NodeJS.ErrnoException).code;
+
+            return (
+              this.config.statusRetryableErrorCodes.includes(code ?? '') ||
+              /temporary network error/i.test(error.message)
+            );
+          },
+        ).execute();
       } catch (error) {
         logger.error(
           error instanceof Error ? error : new Error(String(error)),

@@ -1,3 +1,4 @@
+
 // Payment configuration (FR-18 limits, NFR-7 timeout, NFR-9
 // configurability). Every operational value lives here and can be
 // changed through environment variables with no code change; the
@@ -20,6 +21,9 @@ export interface PaymentConfig {
   // How often the recovery / re-query sweep runs.
   recoverySweepIntervalMs: number;
   recoverySchedulerEnabled: boolean;
+  statusRetryAttempts: number;
+  statusRetryDelayMs: number;
+  statusRetryableErrorCodes: string[];
 }
 
 function moneyValue(
@@ -93,6 +97,23 @@ export function loadPaymentConfig(
       'PAYMENT_RECOVERY_SWEEP_INTERVAL_MS',
       30_000,
     ),
+    statusRetryAttempts: positiveIntValue(
+      source,
+      'PAYMENT_STATUS_RETRY_ATTEMPTS',
+      3,
+    ),
+    statusRetryDelayMs: positiveIntValue(
+      source,
+      'PAYMENT_STATUS_RETRY_DELAY_MS',
+      100,
+    ),
+    statusRetryableErrorCodes: (
+      source.PAYMENT_STATUS_RETRYABLE_ERROR_CODES ??
+      'ECONNRESET,ECONNREFUSED,ETIMEDOUT,EAI_AGAIN,ENETUNREACH,EHOSTUNREACH'
+    )
+      .split(',')
+      .map((code) => code.trim())
+      .filter(Boolean),
     recoverySchedulerEnabled:
       source.PAYMENT_RECOVERY_SCHEDULER?.trim().toLowerCase() !== 'false' &&
       source.NODE_ENV !== 'test',
