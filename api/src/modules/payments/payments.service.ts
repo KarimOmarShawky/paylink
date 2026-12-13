@@ -1,4 +1,3 @@
-
 import { randomUUID } from 'crypto';
 import { PoolClient } from 'pg';
 import { RetryCommand } from '../../lib/command/retry.command';
@@ -461,22 +460,15 @@ export class PaymentsService {
             execute: () =>
               this.withBillerTimeout(this.queryBillerStatus(payment)),
           },
-          3,
-          100,
+          this.config.statusRetryAttempts,
+          this.config.statusRetryDelayMs,
           (error) => {
             if (!(error instanceof Error)) return false;
 
             const code = (error as NodeJS.ErrnoException).code;
 
             return (
-              [
-                'ECONNRESET',
-                'ECONNREFUSED',
-                'ETIMEDOUT',
-                'EAI_AGAIN',
-                'ENETUNREACH',
-                'EHOSTUNREACH',
-              ].includes(code ?? '') ||
+              this.config.statusRetryableErrorCodes.includes(code ?? '') ||
               /temporary network error/i.test(error.message)
             );
           },

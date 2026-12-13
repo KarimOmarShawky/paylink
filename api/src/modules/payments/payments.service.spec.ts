@@ -629,12 +629,22 @@ describe('PaymentsService', () => {
       PAYMENT_BASIC_DAILY_LIMIT: '1000.00',
       BILLER_TIMEOUT_MS: '3000',
       PAYMENT_UNKNOWN_REQUERY_DELAYS_MINUTES: '1,5,15',
+      PAYMENT_STATUS_RETRY_ATTEMPTS: '5',
+      PAYMENT_STATUS_RETRY_DELAY_MS: '200',
+      PAYMENT_STATUS_RETRYABLE_ERROR_CODES: 'ECONNRESET,ETIMEDOUT',
     } as NodeJS.ProcessEnv);
 
     expect(config.minAmount).toBe('10.00');
     expect(config.basicDailyLimit).toBe('1000.00');
     expect(config.billerTimeoutMs).toBe(3000);
     expect(config.unknownRequeryDelaysMinutes).toEqual([1, 5, 15]);
+    expect(config.statusRetryAttempts).toBe(5);
+    expect(config.statusRetryDelayMs).toBe(200);
+    expect(config.statusRetryableErrorCodes).toEqual([
+      'ECONNRESET',
+      'ETIMEDOUT',
+    ]);
   });
 });
+
 
