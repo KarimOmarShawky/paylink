@@ -1,2 +1,91 @@
-# paylink
-PayLink bill-payment wallet backend(Year work project)
+# PayLink
+
+Bill-payment wallet backend — Year Work Project (Phase 2).
+
+PayLink lets a customer top up a wallet, hold funds, and pay bills through
+biller integrations. Money is tracked in a signed ledger (no balance column);
+every payment follows an explicit state machine, and every money-moving
+request is idempotent.
+
+## Stack
+
+- **Express 5 + TypeScript** (not NestJS) on Node.js
+- **PostgreSQL 16** — exact `NUMERIC(19,2)` money, ledger-derived balances
+- **Redis 7** — idempotency cache today; **Redis Streams** is the planned
+  event bus for asynchronous notifications/reconciliation events
+- **Docker Compose** for the full local stack, **GitHub Actions** for CI
+
+## Run it (2 commands)
+
+```bash
+cd api
+docker compose up --build
+```
+
+That starts the API on <http://localhost:3000> with PostgreSQL and Redis.
+Check it is alive:
+
+```bash
+curl http://localhost:3000/health
+```
+
+### First run only: create the tables
+
+Migrations are plain SQL in `api/src/lib/migrations/` and are not applied
+automatically yet. On a fresh database, run them once, in order:
+
+```bash
+for f in api/src/lib/migrations/*.sql; do
+  docker compose -f api/docker-compose.yml exec -T db \
+    psql -U paylink -d paylink_db < "$f"
+done
+```
+
+### Run without Docker
+
+```bash
+cd api
+cp .env.example .env   # set DATABASE_URL and JWT_SECRET
+npm install
+npm run dev
+```
+
+You need PostgreSQL and Redis running locally for this mode.
+
+## Tests
+
+```bash
+cd api
+DATABASE_URL=postgresql://paylink:paylink@localhost:5432/paylink_db npm test
+```
+
+The Postgres integration tests run only when `TEST_DATABASE_URL` is set;
+without it they are skipped.
+
+## Modules on main
+
+| Module | What it does |
+|---|---|
+| `user` | Register (creates an empty wallet atomically), login (JWT), upgrade, block/unblock |
+| `wallet` | Top-up by card / agent cash, owner-only, mandatory `Idempotency-Key` |
+| `ledger` | Signed entries, available/held buckets, balance and history derived from entries |
+| `payments` | State-pattern life cycle, hold → biller call → charge/release, Unknown recovery with re-query at 1/5/15 minutes, FR-18 limits from config |
+
+Biller catalog/integration, fees, notifications, and retry command are in
+open pull requests and join main through the merge order in the project docs.
+
+## Key design points
+
+- **Idempotency** is bound to the authenticated user; the same key with a
+  different body returns `409`.
+- **Lock order** is always wallet row first, then payment row (deadlock-safe).
+- **Unknown payments** keep funds held and are re-queried automatically;
+  they are never auto-refunded.
+- **Limits, biller timeout, and retry delays** live in environment config
+  (see `api/.env.example`), not in code.
+
+## Docs
+
+- Architecture and ADRs: `docs/`
+- Requirements: `api/requirements.md`
+- API code: `api/src/` (`modules/`, `lib/`, `routes.ts`)
