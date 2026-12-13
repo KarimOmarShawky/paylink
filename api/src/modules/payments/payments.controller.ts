@@ -2,7 +2,11 @@ import { NextFunction, Response } from 'express';
 import { ZodType } from 'zod';
 import { AuthRequest } from '../../lib/auth/auth.middleware';
 import { AppError } from '../../lib/error/error';
-import { CreatePaymentDTO, PaymentParamsDTO } from './payments.dto';
+import {
+  CreatePaymentDTO,
+  PaymentParamsDTO,
+  ResolvePaymentDTO,
+} from './payments.dto';
 import { PaymentsService } from './payments.service';
 
 function parse<T>(schema: ZodType<T>, value: unknown): T {
@@ -45,6 +49,30 @@ export class PaymentsController {
       );
 
       res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  // POST /payments/:reference/resolve (support/admin only, enforced
+  // by requireRole in the routes and again in the service)
+  resolvePayment = async (
+    req: AuthRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      if (!req.user) {
+        throw new AppError('Authentication token is required', 401);
+      }
+      const params = parse(PaymentParamsDTO, req.params);
+      const data = parse(ResolvePaymentDTO, req.body);
+      const result = await this.paymentsService.resolveUnknown(
+        req.user,
+        params.reference,
+        data.outcome,
+      );
+      res.status(200).json(result);
     } catch (err) {
       next(err);
     }

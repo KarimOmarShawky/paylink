@@ -19,14 +19,24 @@ import {
 } from './payments.dto';
 import { Payment, PaymentStatus } from './payments.model';
 import { PaymentContext } from './payments.state';
-import { PAYMENT_LIMITS } from './payments.config';
+import { PAYMENT_CONFIG, PaymentConfig } from './payments.config';
 import {
   BillerExecutor,
   BillerOutcome,
+  BillerStatusQuery,
   FeeCalculator,
 } from './payments.ports';
 import { PaymentsRepository } from './payments.repo';
-import { simulatedBiller } from './payments.simulated-biller';
+import {
+  simulatedBiller,
+  simulatedBillerStatusQuery,
+} from './payments.simulated-biller';
+import { isValidIdempotencyKey } from '../../lib/idempotency/idempotency-key';
+
+// Lock order rule for every transaction that touches both rows:
+// wallet first, then payment. settle, resolveUnknown, the recovery
+// sweep and the re-query sweep all follow it, so two of them running
+// at the same moment queue instead of deadlocking.
 
 export class PaymentsService {
   constructor(
@@ -36,6 +46,8 @@ export class PaymentsService {
     private readonly database: Pick<Database, 'transaction'>,
     private readonly calculateFee: FeeCalculator = () => '0.00',
     private readonly executeAtBiller: BillerExecutor = simulatedBiller,
+    private readonly queryBillerStatus: BillerStatusQuery = simulatedBillerStatusQuery,
+    private readonly config: PaymentConfig = PAYMENT_CONFIG,
   ) {}
 
   async createPayment(
@@ -46,6 +58,12 @@ export class PaymentsService {
     if (!idempotencyKey.trim()) {
       throw new AppError('Idempotency-Key header is required', 400);
     }
+    if (!isValidIdempotencyKey(idempotencyKey)) {
+      throw new AppError(
+        'Idempotency-Key header is too long (maximum 128 characters)',
+        400,
+      );
+    }
 
     // A repeated key returns the original payment before any new fee is
     // calculated, so a changed or failing fee calculation cannot affect it.
@@ -54,6 +72,7 @@ export class PaymentsService {
       idempotencyKey,
     );
     if (existingPayment) {
+      this.assertSameRequest(existingPayment, data);
       const balance = await this.ledgerRepository.getBalance(
         existingPayment.wallet_id,
       );
@@ -62,116 +81,155 @@ export class PaymentsService {
 
     const calculatedFee = await this.calculateFee(data);
     if (!/^(0|[1-9]\d{0,16})(\.\d{1,2})?$/.test(calculatedFee)) {
-      throw new AppError('Fee calculation returned an invalid amount', 500, false);
+      throw new AppError(
+        'Fee calculation returned an invalid amount',
+        500,
+        false,
+      );
     }
     const feeAmount = fromPiasters(toPiasters(calculatedFee));
-    const totalAmount = fromPiasters(toPiasters(data.amount) + toPiasters(feeAmount));
+    const totalAmount = fromPiasters(
+      toPiasters(data.amount) + toPiasters(feeAmount),
+    );
 
     // Step 1, one transaction: lock the wallet, check the rules, hold
     // the money. The wallet lock is what makes two payments at the same
     // moment run one after the other instead of both seeing one balance.
-    const held = await this.database.transaction(async (client) => {
-      const wallet = await this.walletRepository.findByUserIdForUpdate(
-        authUser.id,
-        client,
-      );
-      if (!wallet) {
-        throw new AppError('Wallet not found', 404);
-      }
+    let held: {
+      payment: Payment;
+      balance: WalletBalance;
+      shouldExecute: boolean;
+    };
+    try {
+      held = await this.database.transaction(async (client) => {
+        const wallet = await this.walletRepository.findByUserIdForUpdate(
+          authUser.id,
+          client,
+        );
+        if (!wallet) {
+          throw new AppError('Wallet not found', 404);
+        }
 
-      // Same key again: return the original payment, charge nothing.
-      const existing =
-        await this.paymentsRepository.findByIdempotencyKey(
+        // Same key again: return the original payment, charge nothing.
+        const existing = await this.paymentsRepository.findByIdempotencyKey(
           authUser.id,
           idempotencyKey,
           client,
         );
-      if (existing) {
-        return {
-          payment: existing,
-          balance: await this.ledgerRepository.getBalance(wallet.id, client),
-          shouldExecute: false,
-        };
-      }
+        if (existing) {
+          this.assertSameRequest(existing, data);
+          return {
+            payment: existing,
+            balance: await this.ledgerRepository.getBalance(wallet.id, client),
+            shouldExecute: false,
+          };
+        }
 
-      const payer = await this.paymentsRepository.getPayerForUpdate(
-        authUser.id,
-        client,
-      );
-      if (!payer) {
-        throw new AppError('User not found', 404);
-      }
+        const payer = await this.paymentsRepository.getPayerForUpdate(
+          authUser.id,
+          client,
+        );
+        if (!payer) {
+          throw new AppError('User not found', 404);
+        }
 
-      const payment = await this.paymentsRepository.create(client, {
-        reference: `pay_${randomUUID()}`,
-        user_id: authUser.id,
-        wallet_id: wallet.id,
-        biller_code: data.billerCode,
-        service_code: data.serviceCode,
-        bill_reference: data.billReference,
-        amount: data.amount,
-        fee_amount: feeAmount,
-        total_amount: totalAmount,
-        idempotency_key: idempotencyKey,
-      });
-      await this.recordChange(client, payment, null, PaymentStatus.Initiated, null);
-
-      const balance = await this.ledgerRepository.getBalance(wallet.id, client);
-      const rejection = await this.rejectionReason(
-        client,
-        payment.id,
-        payer,
-        data.amount,
-        totalAmount,
-        balance,
-      );
-
-      if (rejection) {
-        const rejected = await this.move(
+        const payment = await this.paymentsRepository.create(client, {
+          reference: `pay_${randomUUID()}`,
+          user_id: authUser.id,
+          wallet_id: wallet.id,
+          biller_code: data.billerCode,
+          service_code: data.serviceCode,
+          bill_reference: data.billReference,
+          amount: data.amount,
+          fee_amount: feeAmount,
+          total_amount: totalAmount,
+          idempotency_key: idempotencyKey,
+        });
+        await this.recordChange(
           client,
           payment,
-          PaymentStatus.Rejected,
-          rejection,
+          null,
+          PaymentStatus.Initiated,
+          null,
         );
-        return { payment: rejected, balance, shouldExecute: false };
+
+        const balance = await this.ledgerRepository.getBalance(
+          wallet.id,
+          client,
+        );
+        const rejection = await this.rejectionReason(
+          client,
+          payment.id,
+          payer,
+          data.amount,
+          totalAmount,
+          balance,
+        );
+
+        if (rejection) {
+          const rejected = await this.move(
+            client,
+            payment,
+            PaymentStatus.Rejected,
+            rejection,
+          );
+          return { payment: rejected, balance, shouldExecute: false };
+        }
+
+        // Hold: available goes down, held goes up, same total. The money
+        // has not left the wallet yet; it is only reserved.
+        await this.ledgerRepository.insertEntry(client, {
+          wallet_id: wallet.id,
+          type: LedgerEntryType.Hold,
+          bucket: BalanceBucket.Available,
+          amount: negateMoney(totalAmount),
+          reference: payment.reference,
+        });
+        await this.ledgerRepository.insertEntry(client, {
+          wallet_id: wallet.id,
+          type: LedgerEntryType.Hold,
+          bucket: BalanceBucket.Held,
+          amount: totalAmount,
+          reference: payment.reference,
+        });
+
+        let current = await this.move(
+          client,
+          payment,
+          PaymentStatus.FundsHeld,
+          null,
+        );
+        current = await this.move(
+          client,
+          current,
+          PaymentStatus.SentToBiller,
+          null,
+        );
+
+        return {
+          payment: current,
+          balance: await this.ledgerRepository.getBalance(wallet.id, client),
+          shouldExecute: true,
+        };
+      });
+    } catch (error) {
+      // Postgres 23505: a concurrent request with the same user +
+      // idempotency key won the insert race. Return its payment
+      // instead of a 500; money still moves exactly once.
+      if ((error as { code?: string }).code !== '23505') {
+        throw error;
       }
-
-      // Hold: available goes down, held goes up, same total. The money
-      // has not left the wallet yet; it is only reserved.
-      await this.ledgerRepository.insertEntry(client, {
-        wallet_id: wallet.id,
-        type: LedgerEntryType.Hold,
-        bucket: BalanceBucket.Available,
-        amount: negateMoney(totalAmount),
-        reference: payment.reference,
-      });
-      await this.ledgerRepository.insertEntry(client, {
-        wallet_id: wallet.id,
-        type: LedgerEntryType.Hold,
-        bucket: BalanceBucket.Held,
-        amount: totalAmount,
-        reference: payment.reference,
-      });
-
-      let current = await this.move(
-        client,
-        payment,
-        PaymentStatus.FundsHeld,
-        null,
+      const winner = await this.paymentsRepository.findByIdempotencyKey(
+        authUser.id,
+        idempotencyKey,
       );
-      current = await this.move(
-        client,
-        current,
-        PaymentStatus.SentToBiller,
-        null,
-      );
-
-      return {
-        payment: current,
-        balance: await this.ledgerRepository.getBalance(wallet.id, client),
-        shouldExecute: true,
-      };
-    });
+      if (!winner) {
+        throw error;
+      }
+      this.assertSameRequest(winner, data);
+      const balance = await this.ledgerRepository.getBalance(winner.wallet_id);
+      return this.toDTO(winner, balance);
+    }
 
     if (!held.shouldExecute) {
       return this.toDTO(held.payment, held.balance);
@@ -181,7 +239,9 @@ export class PaymentsService {
     // slow biller never blocks the wallet.
     let outcome: BillerOutcome;
     try {
-      outcome = await this.executeAtBiller(held.payment);
+      outcome = await this.withBillerTimeout(
+        this.executeAtBiller(held.payment),
+      );
     } catch (error) {
       // An executor failure is not proof that the biller refused or never
       // received the payment, so the safe result is Unknown with funds held.
@@ -202,11 +262,10 @@ export class PaymentsService {
         throw new AppError('Wallet not found', 404);
       }
 
-      const payment =
-        await this.paymentsRepository.findByReferenceForUpdate(
-          held.payment.reference,
-          client,
-        );
+      const payment = await this.paymentsRepository.findByReferenceForUpdate(
+        held.payment.reference,
+        client,
+      );
       if (!payment) {
         throw new AppError('Payment not found', 404);
       }
@@ -243,13 +302,45 @@ export class PaymentsService {
     return this.toDTO(settled.payment, settled.balance);
   }
 
-  // Settle a payment that was left Unknown once a definite answer arrives.
-  // Repeating the same resolution after a final state moves no money again.
+  // Settle a payment that was left Unknown (or stuck in
+  // sent_to_biller) once a definite answer arrives. Moving money by
+  // hand is a support/admin action, never the customer's. Repeating
+  // the same resolution after a final state moves no money again.
   async resolveUnknown(
+    authUser: AuthenticatedUser,
     reference: string,
     outcome: 'completed' | 'failed',
   ): Promise<PaymentResponseDTO> {
+    if (authUser.role !== 'support' && authUser.role !== 'admin') {
+      throw new AppError(
+        'Only support or admin can resolve an unknown payment',
+        403,
+      );
+    }
+    return this.settleResolved(reference, outcome);
+  }
+
+  // Shared settle path for manual resolution and the re-query sweep.
+  // Lock order: wallet first, then payment (see the rule at the top).
+  private async settleResolved(
+    reference: string,
+    outcome: 'completed' | 'failed',
+  ): Promise<PaymentResponseDTO> {
+    // Read without a lock first only to learn whose wallet to lock.
+    const known = await this.paymentsRepository.findByReference(reference);
+    if (!known) {
+      throw new AppError('Payment not found', 404);
+    }
+
     const settled = await this.database.transaction(async (client) => {
+      const wallet = await this.walletRepository.findByUserIdForUpdate(
+        known.user_id,
+        client,
+      );
+      if (!wallet || wallet.id !== known.wallet_id) {
+        throw new AppError('Wallet not found', 404);
+      }
+
       const payment = await this.paymentsRepository.findByReferenceForUpdate(
         reference,
         client,
@@ -264,28 +355,38 @@ export class PaymentsService {
       ) {
         return {
           payment,
-          balance: await this.ledgerRepository.getBalance(
-            payment.wallet_id,
-            client,
-          ),
+          balance: await this.ledgerRepository.getBalance(wallet.id, client),
         };
       }
-      if (payment.status !== PaymentStatus.Unknown) {
-        throw new AppError('Payment is not unknown', 409);
+      // Unknown is the normal case; sent_to_biller/funds_held are the
+      // stuck cases (process died between the two transactions), and
+      // they must have a way out too or the hold is stranded forever.
+      if (
+        payment.status !== PaymentStatus.Unknown &&
+        payment.status !== PaymentStatus.SentToBiller &&
+        payment.status !== PaymentStatus.FundsHeld
+      ) {
+        throw new AppError(
+          `Payment in state ${payment.status} cannot be resolved`,
+          409,
+        );
       }
 
-      const wallet = await this.walletRepository.findByUserIdForUpdate(
-        payment.user_id,
-        client,
-      );
-      if (!wallet || wallet.id !== payment.wallet_id) {
-        throw new AppError('Wallet not found', 404);
-      }
-
+      // funds_held never reached the biller in the state machine, so
+      // pass through Unknown before settling.
+      const resolvable =
+        payment.status === PaymentStatus.FundsHeld
+          ? await this.move(
+              client,
+              payment,
+              PaymentStatus.Unknown,
+              'Recovered stuck payment before resolution',
+            )
+          : payment;
       const current = await this.settleOutcome(
         client,
         wallet.id,
-        payment,
+        resolvable,
         outcome,
       );
       return {
@@ -295,6 +396,156 @@ export class PaymentsService {
     });
 
     return this.toDTO(settled.payment, settled.balance);
+  }
+
+  // Recovery sweep (hard case 2): a payment still in
+  // sent_to_biller/funds_held past the stuck threshold means the
+  // process died or the biller call hung. Move it to Unknown with
+  // the money still held and schedule the 1/5/15 re-queries; it is
+  // never refunded automatically (FR-13).
+  async recoverStuckPayments(now: Date = new Date()): Promise<number> {
+    const stuckBefore = new Date(
+      now.getTime() - this.config.stuckSentToBillerMs,
+    );
+    const stuck = await this.paymentsRepository.findStuckPayments(
+      stuckBefore,
+      100,
+    );
+    let recovered = 0;
+    for (const candidate of stuck) {
+      const moved = await this.database.transaction(async (client) => {
+        const wallet = await this.walletRepository.findByUserIdForUpdate(
+          candidate.user_id,
+          client,
+        );
+        if (!wallet) return false;
+        const payment = await this.paymentsRepository.findByReferenceForUpdate(
+          candidate.reference,
+          client,
+        );
+        if (
+          !payment ||
+          (payment.status !== PaymentStatus.SentToBiller &&
+            payment.status !== PaymentStatus.FundsHeld) ||
+          payment.updated_at > stuckBefore
+        ) {
+          return false;
+        }
+        await this.move(
+          client,
+          payment,
+          PaymentStatus.Unknown,
+          'Recovered: no biller answer and the payment was stuck',
+        );
+        return true;
+      });
+      if (moved) recovered += 1;
+    }
+    return recovered;
+  }
+
+  // Unknown re-queries after 1, 5 and 15 minutes from becoming
+  // Unknown. A definite answer settles the payment; no answer bumps
+  // the attempt counter and schedules the next delay. After the last
+  // delay the payment stays Unknown for reconciliation.
+  async processDueUnknownRequeries(now: Date = new Date()): Promise<number> {
+    const due = await this.paymentsRepository.findDueUnknownRequeries(now, 100);
+    let processed = 0;
+    for (const payment of due) {
+      let outcome: BillerOutcome;
+      try {
+        outcome = await this.withBillerTimeout(this.queryBillerStatus(payment));
+      } catch (error) {
+        logger.error(
+          error instanceof Error ? error : new Error(String(error)),
+          { reference: payment.reference, userId: payment.user_id },
+        );
+        outcome = 'unknown';
+      }
+
+      if (outcome === 'completed' || outcome === 'failed') {
+        await this.settleResolved(payment.reference, outcome);
+      } else {
+        const attempts = payment.requery_attempts + 1;
+        const nextDelay = this.config.unknownRequeryDelaysMinutes[attempts];
+        const unknownSince = payment.unknown_since ?? payment.updated_at;
+        await this.database.transaction(async (client) => {
+          const wallet = await this.walletRepository.findByUserIdForUpdate(
+            payment.user_id,
+            client,
+          );
+          if (!wallet) return;
+          const current =
+            await this.paymentsRepository.findByReferenceForUpdate(
+              payment.reference,
+              client,
+            );
+          if (!current || current.status !== PaymentStatus.Unknown) return;
+          await this.paymentsRepository.recordRequeryAttempt(
+            client,
+            current.id,
+            attempts,
+            nextDelay === undefined
+              ? null
+              : new Date(unknownSince.getTime() + nextDelay * 60_000),
+          );
+        });
+      }
+      processed += 1;
+    }
+    return processed;
+  }
+
+  // One sweep = recover stuck payments, then run due re-queries.
+  // The scheduler in payments.scheduler.ts calls this on an interval.
+  async runRecoverySweep(now: Date = new Date()): Promise<{
+    recovered: number;
+    requeried: number;
+  }> {
+    const recovered = await this.recoverStuckPayments(now);
+    const requeried = await this.processDueUnknownRequeries(now);
+    return { recovered, requeried };
+  }
+
+  // NFR-7: the biller call itself is bounded. A hang becomes
+  // 'unknown' after the configured timeout instead of holding the
+  // request (and the customer's money) forever.
+  private async withBillerTimeout(
+    call: Promise<BillerOutcome>,
+  ): Promise<BillerOutcome> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        call,
+        new Promise<BillerOutcome>((resolve) => {
+          timer = setTimeout(
+            () => resolve('unknown'),
+            this.config.billerTimeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  // Same idempotency key, different request: a client bug. Reject
+  // with 409 instead of silently returning the old payment.
+  private assertSameRequest(
+    existing: Payment,
+    data: CreatePaymentDTOType,
+  ): void {
+    if (
+      existing.biller_code !== data.billerCode ||
+      existing.service_code !== data.serviceCode ||
+      existing.bill_reference !== data.billReference ||
+      toPiasters(existing.amount) !== toPiasters(data.amount)
+    ) {
+      throw new AppError(
+        'Idempotency-Key was already used with a different request body',
+        409,
+      );
+    }
   }
 
   private async settleOutcome(
@@ -408,17 +659,17 @@ export class PaymentsService {
       return 'Account is blocked';
     }
 
-    if (toPiasters(amount) < toPiasters(PAYMENT_LIMITS.minAmount)) {
-      return `Amount is below the minimum of ${PAYMENT_LIMITS.minAmount} EGP`;
+    if (toPiasters(amount) < toPiasters(this.config.minAmount)) {
+      return `Amount is below the minimum of ${this.config.minAmount} EGP`;
     }
-    if (toPiasters(amount) > toPiasters(PAYMENT_LIMITS.maxAmount)) {
-      return `Amount is above the maximum of ${PAYMENT_LIMITS.maxAmount} EGP`;
+    if (toPiasters(amount) > toPiasters(this.config.maxAmount)) {
+      return `Amount is above the maximum of ${this.config.maxAmount} EGP`;
     }
 
     const dailyLimit =
       payer.verification_level === 'verified'
-        ? PAYMENT_LIMITS.verifiedDailyLimit
-        : PAYMENT_LIMITS.basicDailyLimit;
+        ? this.config.verifiedDailyLimit
+        : this.config.basicDailyLimit;
     const todayTotal = await this.paymentsRepository.sumToday(
       payer.id,
       client,
@@ -444,6 +695,20 @@ export class PaymentsService {
     const context = new PaymentContext(payment.status);
     context.request(to);
 
+    const unknownSchedule =
+      to === PaymentStatus.Unknown
+        ? (() => {
+            const unknownSince = payment.unknown_since ?? new Date();
+            const firstDelay = this.config.unknownRequeryDelaysMinutes[0];
+            return {
+              unknownSince,
+              nextRequeryAt:
+                firstDelay === undefined
+                  ? null
+                  : new Date(unknownSince.getTime() + firstDelay * 60_000),
+            };
+          })()
+        : undefined;
     const updated = await this.paymentsRepository.updateStatus(
       client,
       payment.id,
@@ -452,6 +717,7 @@ export class PaymentsService {
       to === PaymentStatus.Rejected || to === PaymentStatus.Failed
         ? reason
         : null,
+      unknownSchedule,
     );
     if (!updated) {
       throw new AppError('Payment state changed while processing', 409);
@@ -476,10 +742,7 @@ export class PaymentsService {
     });
   }
 
-  private toDTO(
-    payment: Payment,
-    balance: WalletBalance,
-  ): PaymentResponseDTO {
+  private toDTO(payment: Payment, balance: WalletBalance): PaymentResponseDTO {
     return {
       id: payment.id,
       reference: payment.reference,

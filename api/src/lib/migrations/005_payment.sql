@@ -75,3 +75,26 @@ CREATE TABLE payment_state_changes (
 
 CREATE INDEX idx_payment_state_changes_payment_created_at
     ON payment_state_changes (payment_id, sequence ASC);
+
+-- Review fixes (PR #24): Unknown re-query bookkeeping and stuck
+-- payment recovery. If 005 was already applied locally before this
+-- change, run only the ALTER/CREATE INDEX statements below once.
+ALTER TABLE payments
+    ADD COLUMN IF NOT EXISTS unknown_since pg_catalog.timestamptz,
+    ADD COLUMN IF NOT EXISTS requery_attempts INTEGER NOT NULL DEFAULT 0
+        CHECK (requery_attempts >= 0),
+    ADD COLUMN IF NOT EXISTS next_requery_at pg_catalog.timestamptz;
+
+-- Bound the idempotency key so an overlong header is a clean 400 in
+-- the API instead of an unbounded row (API also validates <= 128).
+ALTER TABLE payments
+    ADD CONSTRAINT payments_idempotency_key_length
+    CHECK (char_length(idempotency_key) BETWEEN 1 AND 128);
+
+CREATE INDEX IF NOT EXISTS idx_payments_unknown_requery_due
+    ON payments (next_requery_at)
+    WHERE status = 'unknown' AND next_requery_at IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_payments_stuck_recovery
+    ON payments (updated_at)
+    WHERE status IN ('sent_to_biller', 'funds_held');

@@ -13,7 +13,10 @@ export const CreatePaymentDTO = z.object({
     .string()
     .trim()
     .regex(/^(0|[1-9]\d{0,16})(\.\d{1,2})?$/, 'Amount must be a valid decimal')
-    .refine((amount) => /[1-9]/.test(amount), 'Amount must be greater than zero'),
+    .refine(
+      (amount) => /[1-9]/.test(amount),
+      'Amount must be greater than zero',
+    ),
 });
 
 export type CreatePaymentDTOType = z.infer<typeof CreatePaymentDTO>;
@@ -23,6 +26,13 @@ export const PaymentParamsDTO = z.object({
 });
 
 export type PaymentParamsDTOType = z.infer<typeof PaymentParamsDTO>;
+
+// Manual resolution of an Unknown/stuck payment (support/admin only).
+export const ResolvePaymentDTO = z.object({
+  outcome: z.enum(['completed', 'failed']),
+});
+
+export type ResolvePaymentDTOType = z.infer<typeof ResolvePaymentDTO>;
 
 export type PaymentResponseDTO = {
   id: string;

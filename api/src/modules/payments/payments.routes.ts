@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { requireAuth } from '../../lib/auth/auth.middleware';
+import { requireAuth, requireRole } from '../../lib/auth/auth.middleware';
 import { Database } from '../../lib/db';
 import { idempotencyMiddleware } from '../../lib/idempotency/idempotency';
 import { LedgerRepository } from '../ledger/ledger.repo';
@@ -7,6 +7,7 @@ import { WalletRepository } from '../wallet/wallet.repo';
 import { PaymentsController } from './payments.controller';
 import { PaymentsRepository } from './payments.repo';
 import { PaymentsService } from './payments.service';
+import { startPaymentRecoveryScheduler } from './payments.scheduler';
 
 // Wire the payments module: repositories -> service -> controller.
 // The fee calculator and biller executor use their defaults for now;
@@ -33,8 +34,16 @@ paymentsRoutes.post(
   paymentsController.createPayment,
 );
 
-paymentsRoutes.get(
-  '/:reference',
+// Resolving an Unknown/stuck payment moves money by hand: staff only.
+paymentsRoutes.post(
+  '/:reference/resolve',
   requireAuth,
-  paymentsController.getPayment,
+  requireRole('support', 'admin'),
+  paymentsController.resolvePayment,
 );
+
+paymentsRoutes.get('/:reference', requireAuth, paymentsController.getPayment);
+
+// Recovery + Unknown re-query sweep (stuck sent_to_biller -> Unknown,
+// re-query after 1/5/15 minutes). Interval and delays are config.
+startPaymentRecoveryScheduler(paymentsService);

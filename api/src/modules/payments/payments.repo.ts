@@ -22,6 +22,9 @@ const PAYMENT_COLUMNS = `
   status,
   idempotency_key,
   failure_reason,
+  unknown_since,
+  requery_attempts,
+  next_requery_at,
   created_at,
   updated_at
 `;
@@ -152,6 +155,7 @@ export class PaymentsRepository {
     from: PaymentStatus,
     to: PaymentStatus,
     failureReason: string | null = null,
+    unknownSchedule?: { unknownSince: Date; nextRequeryAt: Date | null },
   ): Promise<Payment | null> {
     const result = await client.query<Payment>(
       `
@@ -159,11 +163,91 @@ export class PaymentsRepository {
         SET
           status = $1,
           failure_reason = COALESCE($2, failure_reason),
+          unknown_since = CASE
+            WHEN $5::timestamptz IS NOT NULL
+              THEN COALESCE(unknown_since, $5::timestamptz)
+            ELSE unknown_since
+          END,
+          next_requery_at = CASE
+            WHEN $5::timestamptz IS NOT NULL THEN $6::timestamptz
+            WHEN $1 <> 'unknown' THEN NULL
+            ELSE next_requery_at
+          END,
           updated_at = NOW()
         WHERE id = $3 AND status = $4
         RETURNING ${PAYMENT_COLUMNS}
       `,
-      [to, failureReason, paymentId, from],
+      [
+        to,
+        failureReason,
+        paymentId,
+        from,
+        unknownSchedule?.unknownSince ?? null,
+        unknownSchedule?.nextRequeryAt ?? null,
+      ],
+    );
+    return result.rows[0] ?? null;
+  }
+
+  // Recovery sweep: payments whose process died (or whose biller call
+  // hung) after the hold, still sitting in sent_to_biller/funds_held
+  // past the stuck threshold. No lock here; the service re-checks each
+  // row under the wallet-then-payment lock order before moving it.
+  async findStuckPayments(
+    stuckBefore: Date,
+    limit: number,
+  ): Promise<Payment[]> {
+    const result = await this.db.query<Payment>(
+      `
+        SELECT ${PAYMENT_COLUMNS}
+        FROM payments
+        WHERE status IN ('sent_to_biller', 'funds_held')
+          AND updated_at <= $1
+        ORDER BY updated_at ASC
+        LIMIT $2
+      `,
+      [stuckBefore, limit],
+    );
+    return result.rows;
+  }
+
+  // Unknown payments whose next 1/5/15 minute re-query is due.
+  async findDueUnknownRequeries(now: Date, limit: number): Promise<Payment[]> {
+    const result = await this.db.query<Payment>(
+      `
+        SELECT ${PAYMENT_COLUMNS}
+        FROM payments
+        WHERE status = 'unknown'
+          AND next_requery_at IS NOT NULL
+          AND next_requery_at <= $1
+        ORDER BY next_requery_at ASC
+        LIMIT $2
+      `,
+      [now, limit],
+    );
+    return result.rows;
+  }
+
+  // Record one finished re-query that still got no answer: bump the
+  // attempt counter and schedule the next delay (or clear it when the
+  // schedule is exhausted and the payment waits for reconciliation).
+  async recordRequeryAttempt(
+    client: PoolClient,
+    paymentId: string,
+    attempts: number,
+    nextRequeryAt: Date | null,
+  ): Promise<Payment | null> {
+    const result = await client.query<Payment>(
+      `
+        UPDATE payments
+        SET
+          requery_attempts = $1,
+          next_requery_at = $2,
+          updated_at = NOW()
+        WHERE id = $3 AND status = 'unknown'
+        RETURNING ${PAYMENT_COLUMNS}
+      `,
+      [attempts, nextRequeryAt, paymentId],
     );
     return result.rows[0] ?? null;
   }
@@ -198,9 +282,7 @@ export class PaymentsRepository {
     return change;
   }
 
-  async listStateChanges(
-    paymentId: string,
-  ): Promise<PaymentStateChange[]> {
+  async listStateChanges(paymentId: string): Promise<PaymentStateChange[]> {
     const result = await this.db.query<PaymentStateChange>(
       `
         SELECT ${STATE_CHANGE_COLUMNS}

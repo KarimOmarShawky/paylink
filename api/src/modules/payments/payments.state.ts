@@ -67,7 +67,13 @@ export class FundsHeldState extends PaymentStateBase {
   readonly status = PaymentStatus.FundsHeld;
 
   change(context: PaymentContext, next: PaymentStatus): void {
-    this.changeTo(context, next, [PaymentStatus.SentToBiller]);
+    this.changeTo(context, next, [
+      PaymentStatus.SentToBiller,
+      // Recovery only: a persisted funds_held payment whose process
+      // died before the biller call becomes Unknown, never refunded
+      // automatically.
+      PaymentStatus.Unknown,
+    ]);
   }
 }
 

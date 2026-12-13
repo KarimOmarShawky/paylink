@@ -26,6 +26,12 @@ export interface Payment {
   status: PaymentStatus;
   idempotency_key: string;
   failure_reason: string | null;
+  // Unknown re-query bookkeeping: when the payment became Unknown,
+  // how many re-queries already ran, and when the next one is due
+  // (null once the 1/5/15 minute schedule is exhausted).
+  unknown_since: Date | null;
+  requery_attempts: number;
+  next_requery_at: Date | null;
   created_at: Date;
   updated_at: Date;
 }
