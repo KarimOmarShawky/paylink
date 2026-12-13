@@ -1,6 +1,7 @@
 
 import { randomUUID } from 'crypto';
 import { PoolClient } from 'pg';
+import { RetryCommand } from '../../lib/command/retry.command';
 import type { AuthenticatedUser } from '../../lib/auth/auth.middleware';
 import type { Database } from '../../lib/db';
 import { AppError } from '../../lib/error/error';
@@ -33,7 +34,6 @@ import {
   simulatedBillerStatusQuery,
 } from './payments.simulated-biller';
 import { isValidIdempotencyKey } from '../../lib/idempotency/idempotency-key';
-import { RetryCommand } from './retry.command';
 
 // Lock order rule for every transaction that touches both rows:
 // wallet first, then payment. settle, resolveUnknown, the recovery
@@ -64,9 +64,11 @@ export class PaymentsService {
       throw new AppError(
         'Idempotency-Key header is too long (maximum 128 characters)',
         400,
-        );
+      );
     }
 
+    // A repeated key returns the original payment before any new fee is
+    // calculated, so a changed or failing fee calculation cannot affect it.
     const existingPayment = await this.paymentsRepository.findByIdempotencyKey(
       authUser.id,
       idempotencyKey,
@@ -92,12 +94,14 @@ export class PaymentsService {
       toPiasters(data.amount) + toPiasters(feeAmount),
     );
 
+    // Step 1, one transaction: lock the wallet, check the rules, hold
+    // the money. The wallet lock is what makes two payments at the same
+    // moment run one after the other instead of both seeing one balance.
     let held: {
       payment: Payment;
       balance: WalletBalance;
       shouldExecute: boolean;
     };
-
     try {
       held = await this.database.transaction(async (client) => {
         const wallet = await this.walletRepository.findByUserIdForUpdate(
@@ -108,6 +112,7 @@ export class PaymentsService {
           throw new AppError('Wallet not found', 404);
         }
 
+        // Same key again: return the original payment, charge nothing.
         const existing = await this.paymentsRepository.findByIdempotencyKey(
           authUser.id,
           idempotencyKey,
@@ -142,7 +147,6 @@ export class PaymentsService {
           total_amount: totalAmount,
           idempotency_key: idempotencyKey,
         });
-
         await this.recordChange(
           client,
           payment,
@@ -174,6 +178,8 @@ export class PaymentsService {
           return { payment: rejected, balance, shouldExecute: false };
         }
 
+        // Hold: available goes down, held goes up, same total. The money
+        // has not left the wallet yet; it is only reserved.
         await this.ledgerRepository.insertEntry(client, {
           wallet_id: wallet.id,
           type: LedgerEntryType.Hold,
@@ -209,6 +215,9 @@ export class PaymentsService {
         };
       });
     } catch (error) {
+      // Postgres 23505: a concurrent request with the same user +
+      // idempotency key won the insert race. Return its payment
+      // instead of a 500; money still moves exactly once.
       if ((error as { code?: string }).code !== '23505') {
         throw error;
       }
@@ -228,12 +237,16 @@ export class PaymentsService {
       return this.toDTO(held.payment, held.balance);
     }
 
+    // Step 2: call the biller with no transaction and no lock held, so a
+    // slow biller never blocks the wallet.
     let outcome: BillerOutcome;
     try {
       outcome = await this.withBillerTimeout(
         this.executeAtBiller(held.payment),
       );
     } catch (error) {
+      // An executor failure is not proof that the biller refused or never
+      // received the payment, so the safe result is Unknown with funds held.
       logger.error(error instanceof Error ? error : new Error(String(error)), {
         reference: held.payment.reference,
         userId: authUser.id,
@@ -241,6 +254,7 @@ export class PaymentsService {
       outcome = 'unknown';
     }
 
+    // Step 3, one transaction: settle according to the biller's answer.
     const settled = await this.database.transaction(async (client) => {
       const wallet = await this.walletRepository.findByUserIdForUpdate(
         authUser.id,
@@ -258,6 +272,7 @@ export class PaymentsService {
         throw new AppError('Payment not found', 404);
       }
 
+      // Already settled by someone else: do not move money twice.
       if (payment.status !== PaymentStatus.SentToBiller) {
         return {
           payment,
@@ -289,6 +304,10 @@ export class PaymentsService {
     return this.toDTO(settled.payment, settled.balance);
   }
 
+  // Settle a payment that was left Unknown (or stuck in
+  // sent_to_biller) once a definite answer arrives. Moving money by
+  // hand is a support/admin action, never the customer's. Repeating
+  // the same resolution after a final state moves no money again.
   async resolveUnknown(
     authUser: AuthenticatedUser,
     reference: string,
@@ -303,10 +322,13 @@ export class PaymentsService {
     return this.settleResolved(reference, outcome);
   }
 
+  // Shared settle path for manual resolution and the re-query sweep.
+  // Lock order: wallet first, then payment (see the rule at the top).
   private async settleResolved(
     reference: string,
     outcome: 'completed' | 'failed',
   ): Promise<PaymentResponseDTO> {
+    // Read without a lock first only to learn whose wallet to lock.
     const known = await this.paymentsRepository.findByReference(reference);
     if (!known) {
       throw new AppError('Payment not found', 404);
@@ -338,7 +360,9 @@ export class PaymentsService {
           balance: await this.ledgerRepository.getBalance(wallet.id, client),
         };
       }
-
+      // Unknown is the normal case; sent_to_biller/funds_held are the
+      // stuck cases (process died between the two transactions), and
+      // they must have a way out too or the hold is stranded forever.
       if (
         payment.status !== PaymentStatus.Unknown &&
         payment.status !== PaymentStatus.SentToBiller &&
@@ -350,6 +374,8 @@ export class PaymentsService {
         );
       }
 
+      // funds_held never reached the biller in the state machine, so
+      // pass through Unknown before settling.
       const resolvable =
         payment.status === PaymentStatus.FundsHeld
           ? await this.move(
@@ -359,7 +385,6 @@ export class PaymentsService {
               'Recovered stuck payment before resolution',
             )
           : payment;
-
       const current = await this.settleOutcome(
         client,
         wallet.id,
@@ -375,6 +400,11 @@ export class PaymentsService {
     return this.toDTO(settled.payment, settled.balance);
   }
 
+  // Recovery sweep (hard case 2): a payment still in
+  // sent_to_biller/funds_held past the stuck threshold means the
+  // process died or the biller call hung. Move it to Unknown with
+  // the money still held and schedule the 1/5/15 re-queries; it is
+  // never refunded automatically (FR-13).
   async recoverStuckPayments(now: Date = new Date()): Promise<number> {
     const stuckBefore = new Date(
       now.getTime() - this.config.stuckSentToBillerMs,
@@ -384,7 +414,6 @@ export class PaymentsService {
       100,
     );
     let recovered = 0;
-
     for (const candidate of stuck) {
       const moved = await this.database.transaction(async (client) => {
         const wallet = await this.walletRepository.findByUserIdForUpdate(
@@ -392,12 +421,10 @@ export class PaymentsService {
           client,
         );
         if (!wallet) return false;
-
         const payment = await this.paymentsRepository.findByReferenceForUpdate(
           candidate.reference,
           client,
         );
-
         if (
           !payment ||
           (payment.status !== PaymentStatus.SentToBiller &&
@@ -406,7 +433,6 @@ export class PaymentsService {
         ) {
           return false;
         }
-
         await this.move(
           client,
           payment,
@@ -415,28 +441,45 @@ export class PaymentsService {
         );
         return true;
       });
-
       if (moved) recovered += 1;
     }
-
     return recovered;
   }
 
+  // Unknown re-queries after 1, 5 and 15 minutes from becoming
+  // Unknown. A definite answer settles the payment; no answer bumps
+  // the attempt counter and schedules the next delay. After the last
+  // delay the payment stays Unknown for reconciliation.
   async processDueUnknownRequeries(now: Date = new Date()): Promise<number> {
     const due = await this.paymentsRepository.findDueUnknownRequeries(now, 100);
     let processed = 0;
-
     for (const payment of due) {
       let outcome: BillerOutcome;
-
       try {
-        outcome = await new RetryCommand<BillerOutcome>(
+        outcome = await new RetryCommand(
           {
             execute: () =>
               this.withBillerTimeout(this.queryBillerStatus(payment)),
           },
           3,
           100,
+          (error) => {
+            if (!(error instanceof Error)) return false;
+
+            const code = (error as NodeJS.ErrnoException).code;
+
+            return (
+              [
+                'ECONNRESET',
+                'ECONNREFUSED',
+                'ETIMEDOUT',
+                'EAI_AGAIN',
+                'ENETUNREACH',
+                'EHOSTUNREACH',
+              ].includes(code ?? '') ||
+              /temporary network error/i.test(error.message)
+            );
+          },
         ).execute();
       } catch (error) {
         logger.error(
@@ -452,21 +495,18 @@ export class PaymentsService {
         const attempts = payment.requery_attempts + 1;
         const nextDelay = this.config.unknownRequeryDelaysMinutes[attempts];
         const unknownSince = payment.unknown_since ?? payment.updated_at;
-
         await this.database.transaction(async (client) => {
           const wallet = await this.walletRepository.findByUserIdForUpdate(
             payment.user_id,
             client,
           );
           if (!wallet) return;
-
           const current =
             await this.paymentsRepository.findByReferenceForUpdate(
               payment.reference,
               client,
             );
           if (!current || current.status !== PaymentStatus.Unknown) return;
-
           await this.paymentsRepository.recordRequeryAttempt(
             client,
             current.id,
@@ -477,13 +517,13 @@ export class PaymentsService {
           );
         });
       }
-
       processed += 1;
     }
-
     return processed;
   }
 
+  // One sweep = recover stuck payments, then run due re-queries.
+  // The scheduler in payments.scheduler.ts calls this on an interval.
   async runRecoverySweep(now: Date = new Date()): Promise<{
     recovered: number;
     requeried: number;
@@ -493,6 +533,9 @@ export class PaymentsService {
     return { recovered, requeried };
   }
 
+  // NFR-7: the biller call itself is bounded. A hang becomes
+  // 'unknown' after the configured timeout instead of holding the
+  // request (and the customer's money) forever.
   private async withBillerTimeout(
     call: Promise<BillerOutcome>,
   ): Promise<BillerOutcome> {
@@ -512,6 +555,8 @@ export class PaymentsService {
     }
   }
 
+  // Same idempotency key, different request: a client bug. Reject
+  // with 409 instead of silently returning the old payment.
   private assertSameRequest(
     existing: Payment,
     data: CreatePaymentDTOType,
@@ -536,6 +581,7 @@ export class PaymentsService {
     outcome: BillerOutcome,
   ): Promise<Payment> {
     if (outcome === 'completed') {
+      // Charge: the held money leaves for good.
       await this.ledgerRepository.insertEntry(client, {
         wallet_id: walletId,
         type: LedgerEntryType.Charge,
@@ -547,6 +593,7 @@ export class PaymentsService {
     }
 
     if (outcome === 'failed') {
+      // Release: held money returns to available, then Refunded.
       await this.ledgerRepository.insertEntry(client, {
         wallet_id: walletId,
         type: LedgerEntryType.Release,
@@ -561,7 +608,6 @@ export class PaymentsService {
         amount: payment.total_amount,
         reference: payment.reference,
       });
-
       const failed = await this.move(
         client,
         payment,
@@ -576,6 +622,8 @@ export class PaymentsService {
       );
     }
 
+    // Unknown: no answer from the biller, so the money stays held.
+    // It is never refunded automatically (FR-13).
     return this.move(
       client,
       payment,
@@ -584,6 +632,7 @@ export class PaymentsService {
     );
   }
 
+  // FR-20: the owner, support and admin can see a payment and its history.
   async getPayment(
     authUser: AuthenticatedUser,
     reference: string,
@@ -686,7 +735,6 @@ export class PaymentsService {
             };
           })()
         : undefined;
-
     const updated = await this.paymentsRepository.updateStatus(
       client,
       payment.id,
@@ -740,4 +788,3 @@ export class PaymentsService {
     };
   }
 }
-

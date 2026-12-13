@@ -8,7 +8,7 @@ export class RetryCommand<TResult> implements Command<TResult> {
     private readonly command: Command<TResult>,
     private readonly maxAttempts = 3,
     private readonly delayMs = 100,
-    private readonly shouldRetry: (error: unknown) => boolean = () => true,
+    private readonly shouldRetry: (error: unknown) => boolean = () => false,
   ) {
     if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
       throw new Error('maxAttempts must be at least 1');

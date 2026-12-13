@@ -1,8 +1,7 @@
-
-import { Command, RetryCommand } from './retry.command';
+import { Command, RetryCommand } from '../../lib/command/retry.command';
 
 describe('RetryCommand', () => {
-  it('retries after a failure and succeeds', async () => {
+  it('retries after a temporary failure and succeeds', async () => {
     let calls = 0;
 
     const command: Command<string> = {
@@ -17,7 +16,14 @@ describe('RetryCommand', () => {
       },
     };
 
-    const retry = new RetryCommand(command, 3, 0);
+    const retry = new RetryCommand(
+      command,
+      3,
+      0,
+      (error) =>
+        error instanceof Error &&
+        /temporary network error/i.test(error.message),
+    );
 
     await expect(retry.execute()).resolves.toBe('success');
     expect(calls).toBe(3);
@@ -34,7 +40,7 @@ describe('RetryCommand', () => {
       },
     };
 
-    const retry = new RetryCommand(command, 3, 0);
+    const retry = new RetryCommand(command, 3, 0, () => true);
 
     await expect(retry.execute()).rejects.toBe(error);
     expect(calls).toBe(3);
@@ -50,12 +56,7 @@ describe('RetryCommand', () => {
       },
     };
 
-    const retry = new RetryCommand(
-      command,
-      3,
-      0,
-      () => false,
-    );
+    const retry = new RetryCommand(command, 3, 0);
 
     await expect(retry.execute()).rejects.toThrow('Invalid request');
     expect(calls).toBe(1);
