@@ -1,0 +1,20 @@
+import { Router } from 'express';
+import { requireAuth, requireRole } from '../../lib/auth/auth.middleware';
+import { Database } from '../../lib/db';
+import { LedgerRepository } from '../ledger/ledger.repo';
+import { WalletRepository } from '../wallet/wallet.repo';
+import { RefundController } from './refund.controller';
+import { RefundRepository } from './refund.repo';
+import { RefundService } from './refund.service';
+
+const database = Database.getInstance();
+const refundRepository = new RefundRepository(database.getPool());
+const walletRepository = new WalletRepository(database.getPool());
+const ledgerRepository = new LedgerRepository(database.getPool());
+const refundService = new RefundService(refundRepository, walletRepository, ledgerRepository, database);
+const refundController = new RefundController(refundService);
+
+export const refundRoutes = Router();
+refundRoutes.post('/', requireAuth, refundController.createRequest);
+refundRoutes.get('/', requireAuth, refundController.listRequests);
+refundRoutes.patch('/:id/review', requireAuth, requireRole('support', 'admin'), refundController.reviewRequest);

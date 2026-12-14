@@ -3,6 +3,7 @@ import { ledgerRoutes } from './modules/ledger/ledger.routes';
 import { paymentsRoutes } from './modules/payments/payments.routes';
 import { userRoutes } from './modules/user/routes';
 import { walletRoutes } from './modules/wallet/wallet.routes';
+import { refundRoutes } from './modules/refunds/refund.routes';
 
 export const router = Router();
 
@@ -10,3 +11,4 @@ router.use('/users', userRoutes);
 router.use('/wallets', walletRoutes);
 router.use('/wallets', ledgerRoutes);
 router.use('/payments', paymentsRoutes);
+router.use('/refunds', refundRoutes);
