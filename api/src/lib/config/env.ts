@@ -15,6 +15,41 @@ function optional(name: string): string | undefined {
   return value ? value : undefined;
 }
 
+function nonNegativeInt(name: string, fallback: number): number {
+  const raw = optional(name);
+  if (raw === undefined) {
+    return fallback;
+  }
+
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw new Error(
+      `Environment variable ${name} must be a non-negative integer`,
+    );
+  }
+
+  return parsed;
+}
+
+function booleanFlag(name: string, fallback: boolean): boolean {
+  const raw = optional(name);
+  if (raw === undefined) {
+    return fallback;
+  }
+
+  if (raw.toLowerCase() === 'true') {
+    return true;
+  }
+
+  if (raw.toLowerCase() === 'false') {
+    return false;
+  }
+
+  throw new Error(
+    `Environment variable ${name} must be 'true' or 'false'`,
+  );
+}
+
 export const env = {
   db: {
     url: required('DATABASE_URL'),
@@ -29,5 +64,12 @@ export const env = {
     // The fallback is only so local development runs out of the box.
     secret: optional('JWT_SECRET') ?? 'dev-only-secret-change-me',
     expiresIn: optional('JWT_EXPIRES_IN') ?? '1d',
+  },
+  notification: {
+    maxRetries: nonNegativeInt('NOTIFICATION_MAX_RETRIES', 3),
+    retryDelayMs: nonNegativeInt('NOTIFICATION_RETRY_DELAY_MS', 100),
+    smsProviderEnabled: booleanFlag('SMS_PROVIDER_ENABLED', true),
+    pushProviderEnabled: booleanFlag('PUSH_PROVIDER_ENABLED', true),
+    emailProviderEnabled: booleanFlag('EMAIL_PROVIDER_ENABLED', true),
   },
 };
