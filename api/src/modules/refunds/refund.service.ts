@@ -3,6 +3,8 @@ import { Database } from '../../lib/db';
 import { AppError } from '../../lib/error/error';
 import { BalanceBucket, LedgerEntryType } from '../ledger/ledger.model';
 import { LedgerRepository } from '../ledger/ledger.repo';
+import { PaymentStatus } from '../payments/payments.model';
+import { PaymentContext } from '../payments/payments.state';
 import { WalletRepository } from '../wallet/wallet.repo';
 import { ListRefundsDTOType, ReviewRefundDTOType } from './refund.dto';
 import { RefundRepository } from './refund.repo';
@@ -29,7 +31,8 @@ export class RefundService {
       if (seen.user_id !== authUser.id) {
         throw new AppError('You cannot request a refund for this payment', 403);
       }
-      await this.walletRepository.findByUserIdForUpdate(seen.user_id, client);
+      const wallet = await this.walletRepository.findByUserIdForUpdate(seen.user_id, client);
+      if (!wallet) throw new AppError('Wallet not found', 404);
       const payment = await this.refundRepository.findPaymentForUpdate(paymentId, client);
       if (!payment) throw new AppError('Payment not found', 404);
       if (payment.status !== 'completed') {
@@ -49,7 +52,7 @@ export class RefundService {
           action: 'refund.requested',
           entity: 'refund_request',
           entity_id: request.id,
-          details: `payment=${payment.id} amount=${request.amount}`,
+          details: `payment=${payment.id} amount=${request.amount} reason=${reason ?? 'not provided'}`,
         });
         return request;
       } catch (error) {
@@ -91,6 +94,12 @@ export class RefundService {
         if (payment.status !== 'completed') {
           throw new AppError('Only completed payments can be refunded', 409);
         }
+        if (wallet.id !== payment.wallet_id) {
+          throw new AppError('Payment wallet does not match the customer wallet', 409);
+        }
+        // FR-11: the move goes through the State pattern, whose only
+        // exit from Completed is this support-approved refund (FR-27).
+        new PaymentContext(payment.status as PaymentStatus).request(PaymentStatus.Refunded);
         await this.ledgerRepository.insertEntry(client, {
           wallet_id: wallet.id,
           type: LedgerEntryType.Refund,
@@ -116,7 +125,7 @@ export class RefundService {
         action: decision.status === 'approved' ? 'refund.approved' : 'refund.rejected',
         entity: 'refund_request',
         entity_id: request.id,
-        details: `payment=${payment.id} amount=${request.amount}`,
+        details: `payment=${payment.id} amount=${request.amount} reason=${decision.status === 'rejected' ? decision.rejectionReason : (request.reason ?? 'not provided')}`,
       });
       return updated;
     });

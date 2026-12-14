@@ -82,6 +82,13 @@ describe('RefundService', () => {
       amount: '102.50',
       reason: null,
     });
+    expect(refunds.insertAudit).toHaveBeenCalledWith(
+      client,
+      expect.objectContaining({
+        action: 'refund.requested',
+        details: expect.stringContaining('reason=not provided'),
+      }),
+    );
   });
 
   it('rejects a refund request when the payment does not belong to the customer', async () => {
@@ -155,7 +162,13 @@ describe('RefundService', () => {
       reference: 'refund:refund-1',
     });
     expect(refunds.markPaymentRefunded).toHaveBeenCalled();
-    expect(refunds.insertAudit).toHaveBeenCalledWith(client, expect.objectContaining({ action: 'refund.approved' }));
+    expect(refunds.insertAudit).toHaveBeenCalledWith(
+      client,
+      expect.objectContaining({
+        action: 'refund.approved',
+        details: expect.stringContaining('reason=charged twice'),
+      }),
+    );
     expect(refunds.updateReview).toHaveBeenCalledWith(
       client,
       pendingRequest.id,
@@ -182,6 +195,13 @@ describe('RefundService', () => {
     });
 
     expect(ledger.insertEntry).not.toHaveBeenCalled();
+    expect(refunds.insertAudit).toHaveBeenCalledWith(
+      client,
+      expect.objectContaining({
+        action: 'refund.rejected',
+        details: expect.stringContaining('reason=Not eligible'),
+      }),
+    );
     expect(refunds.updateReview).toHaveBeenCalledWith(
       client,
       pendingRequest.id,
@@ -206,6 +226,13 @@ describe('RefundService', () => {
   it('forbids self-review', async () => {
     refunds.findByIdForUpdate.mockResolvedValue({ ...pendingRequest, user_id: support.id });
     await expect(service.reviewRequest(support, pendingRequest.id, { status: 'approved' })).rejects.toMatchObject({ statusCode: 403 });
+    expect(ledger.insertEntry).not.toHaveBeenCalled();
+  });
+
+  it('refuses to credit a wallet that is not the payment wallet', async () => {
+    refunds.findPaymentForUpdate.mockResolvedValue({ id: 'payment-1', user_id: customer.id, wallet_id: 'other-wallet', total_amount: '102.50', status: 'completed' });
+    refunds.findByIdForUpdate.mockResolvedValue(pendingRequest);
+    await expect(service.reviewRequest(support, pendingRequest.id, { status: 'approved' })).rejects.toMatchObject({ statusCode: 409 });
     expect(ledger.insertEntry).not.toHaveBeenCalled();
   });
 

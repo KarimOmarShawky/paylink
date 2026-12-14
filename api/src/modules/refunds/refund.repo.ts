@@ -79,7 +79,7 @@ export class RefundRepository {
 
   async markPaymentRefunded(client: PoolClient, paymentId: string, reason: string): Promise<void> {
     const result = await client.query(
-      `UPDATE payments SET status = 'refunded' WHERE id = $1 AND status = 'completed'`,
+      `UPDATE payments SET status = 'refunded', updated_at = NOW() WHERE id = $1 AND status = 'completed'`,
       [paymentId],
     );
     if (result.rowCount !== 1) {
@@ -107,7 +107,7 @@ export class RefundRepository {
     const result = await this.db.query<RefundRequest>(
       `SELECT ${REFUND_COLUMNS} FROM refund_requests
        WHERE user_id = $1 AND ($4::text IS NULL OR status = $4)
-       ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
+       ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`,
       [userId, limit, offset, status ?? null],
     );
     return result.rows;
@@ -117,7 +117,7 @@ export class RefundRepository {
     const result = await this.db.query<RefundRequest>(
       `SELECT ${REFUND_COLUMNS} FROM refund_requests
        WHERE ($3::text IS NULL OR status = $3)
-       ORDER BY created_at ASC LIMIT $1 OFFSET $2`,
+       ORDER BY created_at ASC, id ASC LIMIT $1 OFFSET $2`,
       [limit, offset, status ?? null],
     );
     return result.rows;
