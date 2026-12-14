@@ -1,0 +1,96 @@
+import { NextFunction, Response } from 'express';
+import { z, ZodType } from 'zod';
+import { AuthRequest } from '../../lib/auth/auth.middleware';
+import { AppError } from '../../lib/error/error';
+import {
+  CreateReconciliationReportDTO,
+  ReconciliationReportParamsDTO,
+} from './reconciliation.dto';
+import { ReconciliationService } from './reconciliation.service';
+
+function parse<T>(schema: ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value);
+  if (!result.success) {
+    throw new AppError(
+      result.error.issues[0]?.message ?? 'Invalid request',
+      422,
+    );
+  }
+  return result.data;
+}
+
+const ListReportsQueryDTO = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+});
+
+export class ReconciliationController {
+  constructor(
+    private readonly reconciliationService: ReconciliationService,
+  ) {}
+
+  // POST /reconciliation/reports (support/admin only)
+  createReport = async (
+    req: AuthRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      if (!req.user) {
+        throw new AppError('Authentication token is required', 401);
+      }
+      const data = parse(CreateReconciliationReportDTO, req.body);
+      const result = await this.reconciliationService.createReport(
+        req.user,
+        data,
+      );
+      res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  // GET /reconciliation/reports (support/admin only)
+  listReports = async (
+    req: AuthRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      if (!req.user) {
+        throw new AppError('Authentication token is required', 401);
+      }
+      const query = parse(ListReportsQueryDTO, req.query);
+      res
+        .status(200)
+        .json(
+          await this.reconciliationService.listReports(
+            req.user,
+            query.limit,
+          ),
+        );
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  // GET /reconciliation/reports/:id (support/admin only)
+  getReport = async (
+    req: AuthRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      if (!req.user) {
+        throw new AppError('Authentication token is required', 401);
+      }
+      const params = parse(ReconciliationReportParamsDTO, req.params);
+      res
+        .status(200)
+        .json(
+          await this.reconciliationService.getReport(req.user, params.id),
+        );
+    } catch (err) {
+      next(err);
+    }
+  };
+}

@@ -33,6 +33,20 @@ import {
   simulatedBillerStatusQuery,
 } from './payments.simulated-biller';
 import { isValidIdempotencyKey } from '../../lib/idempotency/idempotency-key';
+import { AuditAction } from '../audit/audit.model';
+import type { AuditWriter } from '../audit/audit.service';
+import type { VelocityService } from '../fraud/velocity.service';
+
+// Optional cross-cutting hooks (FR-19 velocity, FR-25 audit). The
+// routes wire the real implementations; unit tests that construct
+// the service without them keep testing the payment flow alone.
+export interface PaymentsHooks {
+  velocity?: VelocityService;
+  audit?: AuditWriter;
+}
+
+type AuditActor = { id: string | null; role: string };
+const SYSTEM_ACTOR: AuditActor = { id: null, role: 'system' };
 
 // Lock order rule for every transaction that touches both rows:
 // wallet first, then payment. settle, resolveUnknown, the recovery
@@ -49,6 +63,7 @@ export class PaymentsService {
     private readonly executeAtBiller: BillerExecutor = simulatedBiller,
     private readonly queryBillerStatus: BillerStatusQuery = simulatedBillerStatusQuery,
     private readonly config: PaymentConfig = PAYMENT_CONFIG,
+    private readonly hooks: PaymentsHooks = {},
   ) { }
 
   async createPayment(
@@ -154,6 +169,44 @@ export class PaymentsService {
           null,
         );
 
+        // FR-19 velocity, inside the wallet-locked transaction so
+        // concurrent payments are counted one by one. On breach the
+        // account is blocked for the configured minutes and this
+        // payment is rejected without holding any money.
+        const velocity = await this.hooks.velocity?.checkAndBlock(
+          client,
+          authUser.id,
+          payment.id,
+        );
+        if (velocity?.blocked && velocity.reason) {
+          await this.audit(client, authUser, {
+            action: AuditAction.AccountVelocityBlocked,
+            entityType: 'user',
+            entityReference: authUser.id,
+            amount: null,
+            reason: velocity.reason,
+            metadata: {
+              recentCount: velocity.recentCount,
+              blockedUntil: velocity.blockedUntil?.toISOString() ?? null,
+              paymentReference: payment.reference,
+            },
+          });
+          const rejected = await this.move(
+            client,
+            payment,
+            PaymentStatus.Rejected,
+            velocity.reason,
+          );
+          return {
+            payment: rejected,
+            balance: await this.ledgerRepository.getBalance(
+              wallet.id,
+              client,
+            ),
+            shouldExecute: false,
+          };
+        }
+
         const balance = await this.ledgerRepository.getBalance(
           wallet.id,
           client,
@@ -174,6 +227,13 @@ export class PaymentsService {
             PaymentStatus.Rejected,
             rejection,
           );
+          await this.audit(client, authUser, {
+            action: AuditAction.PaymentRejected,
+            entityType: 'payment',
+            entityReference: payment.reference,
+            amount: totalAmount,
+            reason: rejection,
+          });
           return { payment: rejected, balance, shouldExecute: false };
         }
 
@@ -192,6 +252,22 @@ export class PaymentsService {
           bucket: BalanceBucket.Held,
           amount: totalAmount,
           reference: payment.reference,
+        });
+
+        // FR-25: the hold is a money movement, audited in the same
+        // transaction as its ledger entries.
+        await this.audit(client, authUser, {
+          action: AuditAction.PaymentHeld,
+          entityType: 'payment',
+          entityReference: payment.reference,
+          amount: totalAmount,
+          reason: 'Funds held before calling the biller',
+          metadata: {
+            amount: data.amount,
+            feeAmount,
+            billerCode: data.billerCode,
+            serviceCode: data.serviceCode,
+          },
         });
 
         let current = await this.move(
@@ -284,6 +360,7 @@ export class PaymentsService {
         wallet.id,
         payment,
         outcome,
+        authUser,
       );
       return {
         payment: current,
@@ -318,7 +395,7 @@ export class PaymentsService {
         403,
       );
     }
-    return this.settleResolved(reference, outcome);
+    return this.settleResolved(reference, outcome, authUser);
   }
 
   // Shared settle path for manual resolution and the re-query sweep.
@@ -326,6 +403,7 @@ export class PaymentsService {
   private async settleResolved(
     reference: string,
     outcome: 'completed' | 'failed',
+    actor: AuditActor = SYSTEM_ACTOR,
   ): Promise<PaymentResponseDTO> {
     // Read without a lock first only to learn whose wallet to lock.
     const known = await this.paymentsRepository.findByReference(reference);
@@ -384,11 +462,24 @@ export class PaymentsService {
             'Recovered stuck payment before resolution',
           )
           : payment;
+      // FR-25: resolving by hand is an admin action; audit who did
+      // it before the money moves, in the same transaction.
+      if (actor.id !== null) {
+        await this.audit(client, actor, {
+          action: AuditAction.PaymentResolved,
+          entityType: 'payment',
+          entityReference: payment.reference,
+          amount: payment.total_amount,
+          reason: `Manually resolved as ${outcome}`,
+          metadata: { fromStatus: payment.status, outcome },
+        });
+      }
       const current = await this.settleOutcome(
         client,
         wallet.id,
         resolvable,
         outcome,
+        actor,
       );
       return {
         payment: current,
@@ -571,6 +662,7 @@ export class PaymentsService {
     walletId: string,
     payment: Payment,
     outcome: BillerOutcome,
+    actor: AuditActor = SYSTEM_ACTOR,
   ): Promise<Payment> {
     if (outcome === 'completed') {
       await this.ledgerRepository.insertEntry(client, {
@@ -591,6 +683,17 @@ export class PaymentsService {
         });
       }
 
+      await this.audit(client, actor, {
+        action: AuditAction.PaymentCharged,
+        entityType: 'payment',
+        entityReference: payment.reference,
+        amount: payment.total_amount,
+        reason: 'Biller confirmed; hold turned into a final charge',
+        metadata: {
+          amount: payment.amount,
+          feeAmount: payment.fee_amount,
+        },
+      });
       return this.move(client, payment, PaymentStatus.Completed, null);
     }
 
@@ -610,6 +713,13 @@ export class PaymentsService {
         amount: payment.total_amount,
         reference: payment.reference,
       });
+      await this.audit(client, actor, {
+        action: AuditAction.PaymentReleasedRefunded,
+        entityType: 'payment',
+        entityReference: payment.reference,
+        amount: payment.total_amount,
+        reason: 'Biller refused; hold released back to available',
+      });
       const failed = await this.move(
         client,
         payment,
@@ -626,6 +736,13 @@ export class PaymentsService {
 
     // Unknown: no answer from the biller, so the money stays held.
     // It is never refunded automatically (FR-13).
+    await this.audit(client, actor, {
+      action: AuditAction.PaymentUnknown,
+      entityType: 'payment',
+      entityReference: payment.reference,
+      amount: payment.total_amount,
+      reason: 'No biller answer within the timeout; money stays held',
+    });
     return this.move(
       client,
       payment,
@@ -767,6 +884,27 @@ export class PaymentsService {
       from_status: from,
       to_status: to,
       reason,
+    });
+  }
+
+  // FR-25 writer: same transaction as the money movement, so an
+  // audit row can never describe a movement that rolled back.
+  private async audit(
+    client: PoolClient,
+    actor: AuditActor,
+    entry: {
+      action: (typeof AuditAction)[keyof typeof AuditAction];
+      entityType: 'payment' | 'wallet' | 'user' | 'reconciliation_report';
+      entityReference: string;
+      amount: string | null;
+      reason: string | null;
+      metadata?: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    await this.hooks.audit?.record(client, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      ...entry,
     });
   }
 

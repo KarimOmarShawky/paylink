@@ -11,6 +11,10 @@ import { startPaymentRecoveryScheduler } from './payments.scheduler';
 import { FeeRepository } from '../fee/fee.repo';
 import { FeeService } from '../fee/fee.service';
 import type { FeeCalculator } from './payments.ports';
+import { AuditRepository } from '../audit/audit.repo';
+import { AuditService } from '../audit/audit.service';
+import { VelocityService } from '../fraud/velocity.service';
+import { PAYMENT_CONFIG } from './payments.config';
 
 // Wire the payments module: repositories -> service -> controller.
 // The fee calculator and biller executor use their defaults for now;
@@ -38,6 +42,21 @@ const paymentsService = new PaymentsService(
   walletRepository,
   ledgerRepository,
   database,
+  undefined,
+  undefined,
+  undefined,
+  PAYMENT_CONFIG,
+  {
+    // FR-19 velocity + FR-25 audit, wired for real here. The fee
+    // calculator argument above stays as it was on main; wiring it
+    // is PR #34's change, not this one's.
+    velocity: new VelocityService(paymentsRepository, {
+      maxPayments: PAYMENT_CONFIG.velocityMaxPayments,
+      windowSeconds: PAYMENT_CONFIG.velocityWindowSeconds,
+      blockMinutes: PAYMENT_CONFIG.velocityBlockMinutes,
+    }),
+    audit: new AuditService(new AuditRepository(database.getPool())),
+  },
 );
 const paymentsController = new PaymentsController(paymentsService);
 
