@@ -112,9 +112,22 @@ export class CompletedState extends PaymentStateBase {
   readonly status = PaymentStatus.Completed;
 
   change(context: PaymentContext, next: PaymentStatus): void {
-    // FR-27 exception: an approved refund of a completed payment.
-    // Brief 2.5 calls Completed final; support-approved refund is the
-    // only way out, and it is recorded in payment_state_changes.
+    // Brief conflict, resolved explicitly (do not "fix" either side away):
+    // section 2.5 lists no exit from Completed and calls Completed,
+    // Rejected and Refunded final (FR-11: no other transitions), while
+    // FR-27 (Could) requires a customer to be able to request a refund of
+    // a completed payment and support to approve it. Both cannot hold
+    // literally, so Completed -> Refunded is the SOLE documented
+    // exception to the "Completed is final" rule, and Refunded is the
+    // only exit from Completed: every other transition out of Completed
+    // is rejected here, and Rejected/Refunded remain fully final.
+    // (Failed -> Refunded is section 2.5's own transition, not part of
+    // this exception.) The state class alone cannot check approval, so
+    // the only caller allowed to request this move is the refund review
+    // in RefundService.reviewRequest: a pending request, reviewed by
+    // support/admin who is not the requester (no self-review), which
+    // writes the payment_state_changes row and the FR-25 audit row in
+    // the same transaction as the refund ledger entry.
     this.changeTo(context, next, [PaymentStatus.Refunded]);
   }
 }

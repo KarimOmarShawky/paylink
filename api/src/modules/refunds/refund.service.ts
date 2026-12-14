@@ -39,8 +39,16 @@ export class RefundService {
         throw new AppError('Only completed payments can be refunded', 409);
       }
       try {
-        // Brief is silent on refunding the service fee; full charged total
-        // is kept from PR #33 pending a team decision (see PR body).
+        // UNDECIDED, flagged for the team (do not silently decide here):
+        // the brief never says whether an FR-27 refund returns the
+        // service fee. Section 2.3 defines a refund as returning held or
+        // charged money after a failed/cancelled payment, and FR-27 says
+        // only "refund of a completed payment; support approves it" —
+        // neither states fee-included or bill-amount-only. Until the
+        // team decides, the amount stays the full charged total
+        // (total_amount, fee included) exactly as PR #33 had it; if the
+        // decision is bill-amount-only, this amount and the refund
+        // service tests are the one place to change.
         const request = await this.refundRepository.create(client, {
           payment_id: payment.id,
           user_id: payment.user_id,
@@ -97,8 +105,13 @@ export class RefundService {
         if (wallet.id !== payment.wallet_id) {
           throw new AppError('Payment wallet does not match the customer wallet', 409);
         }
-        // FR-11: the move goes through the State pattern, whose only
-        // exit from Completed is this support-approved refund (FR-27).
+        // FR-11/FR-27: the move goes through the State pattern. This
+        // support-approved refund is the sole documented exception to
+        // brief 2.5's "Completed is final" — see CompletedState in
+        // payments.state.ts for the full resolution. This method is
+        // the gate that makes it an approved refund and not a general
+        // exit: pending request only, support/admin route, no
+        // self-review, state history + FR-25 audit in this transaction.
         new PaymentContext(payment.status as PaymentStatus).request(PaymentStatus.Refunded);
         await this.ledgerRepository.insertEntry(client, {
           wallet_id: wallet.id,
