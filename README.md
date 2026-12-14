@@ -1,132 +1,102 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# PayLink
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Bill-payment wallet backend — Year Work Project (Phase 2).
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+PayLink lets a customer top up a wallet, hold funds, and pay bills through
+biller integrations. Money is tracked in a signed ledger (no balance column);
+every payment follows an explicit state machine, and every money-moving
+request is idempotent.
 
-## Description
+## Stack
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+- **Express 5 + TypeScript** on Node.js
+- **PostgreSQL 16** — exact `NUMERIC(19,2)` money, ledger-derived balances
+- **Redis 7** — idempotency cache today; **Redis Streams** is the planned
+  event bus for asynchronous notifications/reconciliation events
+- **Docker Compose** for the full local stack, **GitHub Actions** for CI
 
-## Project setup
+## Run it (2 commands)
 
 ```bash
-$ npm install
+cd api
+docker compose up --build
 ```
 
-## Compile and run the project
+That starts the API on <http://localhost:3000> with PostgreSQL and Redis.
+Check it is alive:
 
 ```bash
-# development
-$ npm run start
-
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+curl http://localhost:3000/health
 ```
 
-## Run tests
+### First run only: create the tables
+
+Migrations are plain SQL in `api/src/lib/migrations/` and are not applied
+automatically yet. On a fresh database, run them once, in filename order
+(`001_user.sql`, `002_wallet.sql`, `003_ledger.sql`, `005_payment.sql`,
+`006_fee.sql`):
 
 ```bash
-# unit tests
-$ npm run test
-
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
+for f in api/src/lib/migrations/*.sql; do
+  docker compose -f api/docker-compose.yml exec -T db \
+    psql -U paylink -d paylink_db < "$f"
+done
 ```
 
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+### Run without Docker
 
 ```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
+cd api
+cp .env.example .env   # set DATABASE_URL and JWT_SECRET
+npm install
+npm run dev
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+You need PostgreSQL and Redis running locally for this mode.
 
-## Observability
-
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
-
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
-
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
-
-To add it to this project, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
+## Tests
 
 ```bash
-$ npx @nestjs/observe link
+cd api
+npm test
+npm run build
 ```
 
-It installs `@nestjs/observe`, wires it into `AppModule` and `main.ts`, and writes the app key and secret into `.env`, which every `nest start` script (`start`, `start:dev`, `start:debug`) then loads. In production, set `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment instead.
+The Postgres integration tests run only when `TEST_DATABASE_URL` is set;
+without it they are skipped.
 
-Or do it by hand:
+## Modules on main
 
-```bash
-$ npm install @nestjs/observe
-```
+| Module | What it does |
+|---|---|
+| `user` | Register (creates an empty wallet atomically), login (JWT), upgrade, block/unblock |
+| `wallet` | Top-up by card / agent cash, owner-only, mandatory `Idempotency-Key` |
+| `ledger` | Signed entries, available/held buckets, balance and history derived from entries |
+| `payments` | State-pattern life cycle, hold → biller call → charge/release, Unknown recovery with re-query at 1/5/15 minutes, FR-18 limits from config, retry command for payment status queries |
+| `fee` | Fee calculation (`POST /fees/calculate`), fee rules and promotions, agent commission |
 
-Then follow the [setup guide](https://docs.nestjs.com/observability/sdk) - it takes a single import and an app key.
+Still in open pull requests, not on main yet: notifications and the biller
+catalog/integration. They join main through the merge order in the project
+docs; until then payments use the simulated biller.
 
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
+## Key design points
 
-## Resources
+- **Idempotency** is bound to the authenticated user; the same key with a
+  different body returns `409`.
+- **Lock order** is always wallet row first, then payment row (deadlock-safe).
+- **Hold / charge / fee**: a payment holds `amount + fee` in the held bucket.
+  On completion the held total is settled exactly once, split into a
+  `charge` entry for the bill amount and a `fee` entry for the fee, so ledger
+  sums by entry type show the real fee. On refusal the full held total is
+  released back to available.
+- **Unknown payments** keep funds held and are re-queried automatically
+  (with a configurable retry command for the status query); they are never
+  auto-refunded.
+- **Limits, biller timeout, and retry delays** live in environment config
+  (see `api/.env.example`), not in code.
 
-Check out a few resources that may come in handy when working with NestJS:
+## Docs
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+- Architecture and ADRs: `docs/`
+- Requirements: `docs/requirements.md` (also restored at `api/requirements.md`)
+- API code: `api/src/` (`modules/`, `lib/`, `routes.ts`)
