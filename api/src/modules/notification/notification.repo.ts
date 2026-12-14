@@ -126,6 +126,24 @@ export class NotificationRepository {
     return result.rows;
   }
 
+  async findByPaymentEvent(
+    paymentId: string,
+    eventType: NotificationEventType,
+    executor: DbExecutor = this.db,
+  ): Promise<Notification[]> {
+    const result = await executor.query<Notification>(
+      `
+        SELECT ${NOTIFICATION_COLUMNS}
+        FROM notifications
+        WHERE payment_id = $1 AND event_type = $2
+        ORDER BY created_at ASC
+      `,
+      [paymentId, eventType],
+    );
+
+    return result.rows;
+  }
+
   async listUndelivered(
     limit: number,
     offset: number,

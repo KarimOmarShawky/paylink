@@ -307,6 +307,37 @@ export class NotificationService implements PaymentNotificationSubject {
     data: NotifyPaymentResultDTOType,
   ): Promise<PaymentNotificationResultDTO> {
     const content = this.buildPaymentMessages(data);
+
+    // Duplicate payment events (repeated callback / idempotent replay /
+    // hook called from two settle paths) must not re-send SMS/push: the
+    // rows created by the first dispatch already cover every channel,
+    // including undelivered ones, which stay retryable via the retry
+    // endpoint instead of being duplicated here.
+    if (data.paymentId) {
+      const existing = await this.notificationRepository.findByPaymentEvent(
+        data.paymentId,
+        content.eventType,
+      );
+      if (existing.length > 0) {
+        const byChannel = new Map(
+          existing.map((notification) => [
+            notification.channel,
+            toNotificationDTO(notification),
+          ]),
+        );
+        return {
+          paymentId: data.paymentId,
+          paymentReference: data.paymentReference ?? null,
+          eventType: content.eventType,
+          sms: byChannel.get(NotificationChannel.Sms) ?? null,
+          push: byChannel.get(NotificationChannel.Push) ?? null,
+          email: byChannel.get(NotificationChannel.Email) ?? null,
+          warnings: [
+            'Duplicate payment notification event ignored; notifications already exist for this payment',
+          ],
+        };
+      }
+    }
     const user = await this.userRepository.findById(data.userId);
     if (!user) {
       throw new AppError('User not found', 404);

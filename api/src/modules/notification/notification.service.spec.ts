@@ -87,6 +87,15 @@ class FakeNotificationRepo {
       .map((n) => ({ ...n }));
   }
 
+  async findByPaymentEvent(
+    paymentId: string,
+    eventType: NotificationEventType,
+  ): Promise<Notification[]> {
+    return this.notifications
+      .filter((n) => n.payment_id === paymentId && n.event_type === eventType)
+      .map((n) => ({ ...n }));
+  }
+
   async listUndelivered(limit: number, offset: number): Promise<Notification[]> {
     return this.notifications
       .filter((n) => n.status === NotificationStatus.Undelivered)
@@ -563,5 +572,27 @@ describe('NotificationService', () => {
       retryCount: 2,
     });
     expect(emailProvider.calls).toHaveLength(3);
+  });
+
+  it('ignores a duplicate payment event instead of re-sending SMS/push (FR-22)', async () => {
+    const data = {
+      userId: customer.id,
+      paymentId: '55555555-5555-4555-8555-555555555555',
+      paymentReference: 'PAY-DUP-1',
+      status: PaymentNotificationStatus.Completed,
+      amount: '352.50',
+      billerName: 'ElectroCo',
+    };
+
+    const first = await service.notifyPaymentResult(data);
+    const second = await service.notifyPaymentResult(data);
+
+    expect(first.sms?.status).toBe(NotificationStatus.Sent);
+    expect(second.sms?.id).toBe(first.sms?.id);
+    expect(second.push?.id).toBe(first.push?.id);
+    expect(second.warnings[0]).toContain('Duplicate payment notification');
+    expect(smsProvider.calls).toHaveLength(1);
+    expect(pushProvider.calls).toHaveLength(1);
+    expect(notificationRepo.notifications).toHaveLength(3);
   });
 });

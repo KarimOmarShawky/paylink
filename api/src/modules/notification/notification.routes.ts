@@ -6,6 +6,10 @@ import {
 import { Database } from '../../lib/db';
 import { UserRepository } from '../user/user.repository';
 import { NotificationController } from './notification.controller';
+import {
+  createPaymentNotificationSubscriber,
+  paymentEvents,
+} from './notification.payment-events';
 import { NotificationRepository } from './notification.repo';
 import { NotificationService } from './notification.service';
 
@@ -13,9 +17,18 @@ import { NotificationService } from './notification.service';
 const database = Database.getInstance();
 const notificationRepository = new NotificationRepository(database.getPool());
 const userRepository = new UserRepository(database.getPool());
-const notificationService = new NotificationService(
+export const notificationService = new NotificationService(
   notificationRepository,
   userRepository,
+);
+
+// Observer wiring (FR-22): subscribe to payment-settled events. This module
+// is imported by routes.ts, so the subscription is active at app startup;
+// the payments module only has to publish (see notification.payment-events.ts
+// for the exact one-line hook, kept out of this branch to avoid conflicts
+// with the PRs that own the payments module).
+paymentEvents.subscribe(
+  createPaymentNotificationSubscriber(notificationService),
 );
 const notificationController = new NotificationController(notificationService);
 export const notificationRoutes = Router();
