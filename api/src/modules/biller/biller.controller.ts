@@ -1,5 +1,5 @@
 import { NextFunction, Request, Response } from 'express';
-import { ZodType } from 'zod';
+import { z, ZodType } from 'zod';
 import { AppError } from '../../lib/error/error';
 import {
   CreateBillerDTO,
@@ -18,6 +18,16 @@ function parseBody<T>(schema: ZodType<T>, body: unknown): T {
       result.error.issues[0]?.message ?? 'Invalid request body',
       422,
     );
+  }
+  return result.data;
+}
+
+// Minimal review fix (Karim's team): path params were passed to Postgres
+// unvalidated, so a non-UUID id raised 22P02 -> 500 instead of 422.
+function parseId(value: string): string {
+  const result = z.string().uuid('Invalid id').safeParse(value);
+  if (!result.success) {
+    throw new AppError('Invalid id', 422);
   }
   return result.data;
 }
@@ -42,14 +52,14 @@ export class BillerController {
   };
 
   getBiller = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try { res.status(200).json(await this.billerService.getBillerById(String(req.params.id))); }
+    try { res.status(200).json(await this.billerService.getBillerById(parseId(String(req.params.id)))); }
     catch (err) { next(err); }
   };
 
   updateBiller = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       res.status(200).json(await this.billerService.updateBiller(
-        String(req.params.id), parseBody(UpdateBillerDTO, req.body),
+        parseId(String(req.params.id)), parseBody(UpdateBillerDTO, req.body),
       ));
     } catch (err) { next(err); }
   };
@@ -60,14 +70,14 @@ export class BillerController {
   };
 
   getServices = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try { res.status(200).json(await this.billerService.getServicesByBillerId(String(req.params.billerId))); }
+    try { res.status(200).json(await this.billerService.getServicesByBillerId(parseId(String(req.params.billerId)))); }
     catch (err) { next(err); }
   };
 
   updateService = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       res.status(200).json(await this.billerService.updateService(
-        String(req.params.id), parseBody(UpdateServiceDTO, req.body),
+        parseId(String(req.params.id)), parseBody(UpdateServiceDTO, req.body),
       ));
     } catch (err) { next(err); }
   };
@@ -78,14 +88,14 @@ export class BillerController {
   };
 
   getInputFields = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try { res.status(200).json(await this.billerService.getInputFieldsByServiceId(String(req.params.serviceId))); }
+    try { res.status(200).json(await this.billerService.getInputFieldsByServiceId(parseId(String(req.params.serviceId)))); }
     catch (err) { next(err); }
   };
 
   updateInputField = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       res.status(200).json(await this.billerService.updateInputField(
-        String(req.params.id), parseBody(UpdateInputFieldDTO, req.body),
+        parseId(String(req.params.id)), parseBody(UpdateInputFieldDTO, req.body),
       ));
     } catch (err) { next(err); }
   };

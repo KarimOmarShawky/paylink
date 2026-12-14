@@ -17,6 +17,19 @@ function amountToPiastres(value: string): bigint {
   return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
 }
 
+// Minimal review fix (Karim's team): duplicate service/input-field hit the
+// UNIQUE constraints in 004_biller_catalog.sql and surfaced as 500.
+async function mapUniqueViolation<T>(run: () => Promise<T>, message: string): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if ((err as { code?: string }).code === UNIQUE_VIOLATION) {
+      throw new AppError(message, 409);
+    }
+    throw err;
+  }
+}
+
 export interface CatalogBiller extends Biller {
   services: Array<Service & { input_fields: InputField[] }>;
 }
@@ -57,7 +70,10 @@ export class BillerService {
 
   async createService(data: CreateServiceDTOType): Promise<Service> {
     await this.getBillerById(data.biller_id);
-    return this.billerRepository.createService(data);
+    return mapUniqueViolation(
+      () => this.billerRepository.createService(data),
+      'Service already exists for this biller',
+    );
   }
 
   async getServicesByBillerId(billerId: string): Promise<Service[]> {
@@ -84,11 +100,15 @@ export class BillerService {
     const service = await this.billerRepository.findServiceById(data.service_id);
     if (!service) throw new AppError('Service not found', 404);
 
-    return this.billerRepository.createInputField({
-      ...data,
-      validation_regex: data.validation_regex ?? null,
-      is_required: data.is_required ?? true,
-    });
+    return mapUniqueViolation(
+      () =>
+        this.billerRepository.createInputField({
+          ...data,
+          validation_regex: data.validation_regex ?? null,
+          is_required: data.is_required ?? true,
+        }),
+      'Input field already exists for this service',
+    );
   }
 
   async getInputFieldsByServiceId(serviceId: string): Promise<InputField[]> {
@@ -103,7 +123,10 @@ export class BillerService {
   ): Promise<InputField> {
     const current = await this.billerRepository.findInputFieldById(id);
     if (!current) throw new AppError('Input field not found', 404);
-    const updated = await this.billerRepository.updateInputField(id, data);
+    const updated = await mapUniqueViolation(
+      () => this.billerRepository.updateInputField(id, data),
+      'Input field already exists for this service',
+    );
     if (!updated) throw new AppError('Input field could not be updated', 409);
     return updated;
   }

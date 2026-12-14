@@ -225,4 +225,24 @@ describe('BillerService catalog', () => {
     expect(catalog[0].services).toHaveLength(1);
     expect(catalog[0].services[0].input_fields).toHaveLength(1);
   });
+
+  // Minimal review fix (Karim's team): UNIQUE violations must be 409, not 500.
+  it('maps duplicate service/input-field unique violations to 409', async () => {
+    const dup = Object.assign(new Error('duplicate key'), { code: '23505' });
+    repo.createService = async () => { throw dup; };
+    await expect(
+      service.createService({
+        biller_id: 'b1', service_type: 'electricity', name: 'Electricity',
+        min_amount: '5.00', max_amount: '10000.00',
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    repo.createInputField = async () => { throw dup; };
+    await expect(
+      service.createInputField({
+        service_id: 's1', field_name: 'meter_number', label: 'Meter Number',
+        is_required: true,
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+  });
 });
