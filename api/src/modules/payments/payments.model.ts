@@ -22,6 +22,12 @@ export interface Payment {
   // Money is always an exact decimal string, never a JS number.
   amount: string;
   fee_amount: string;
+  // Agent who assisted the payment and the commission snapshot taken at
+  // creation (40% of the fee per brief 2.6). Both are null/0.00 for a
+  // plain customer payment; the commission is credited to the agent's
+  // wallet only when the payment completes (FR-17).
+  agent_id: string | null;
+  commission_amount: string;
   total_amount: string;
   status: PaymentStatus;
   idempotency_key: string;

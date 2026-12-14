@@ -2,12 +2,19 @@ import type { AuthenticatedUser } from '../../lib/auth/auth.middleware';
 import { CreatePaymentDTOType } from './payments.dto';
 import { Payment } from './payments.model';
 
-// Nada's Fees module is not merged yet. When it is, pass its calculator
-// here instead of the default; the payment flow does not change.
+// The Fees module returns the fee and, for an agent-assisted payment,
+// the agent commission (brief section 2.6: 40% of the fee, credited to
+// the agent's wallet when the payment completes, FR-17). A plain string
+// is still accepted as fee-only with no commission, for tests.
+export interface FeeCalculation {
+  feeAmount: string;
+  commissionAmount: string;
+}
+
 export type FeeCalculator = (
   input: CreatePaymentDTOType,
   authUser?: AuthenticatedUser,
-) => string | Promise<string>;
+) => string | FeeCalculation | Promise<string | FeeCalculation>;
 
 export type BillerOutcome = 'completed' | 'failed' | 'unknown';
 

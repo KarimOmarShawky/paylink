@@ -17,6 +17,7 @@ import { PaymentsService } from './payments.service';
 const owner = { id: 'user-1', role: 'customer' };
 const otherOwner = { id: 'user-2', role: 'customer' };
 const support = { id: 'support-1', role: 'support' };
+const agent = { id: 'agent-1', role: 'agent' };
 
 const lockOrder: string[] = [];
 
@@ -31,6 +32,12 @@ class FakeWalletRepo {
     {
       id: 'wallet-2',
       user_id: otherOwner.id,
+      created_at: new Date(),
+      updated_at: new Date(),
+    },
+    {
+      id: 'wallet-agent',
+      user_id: agent.id,
       created_at: new Date(),
       updated_at: new Date(),
     },
@@ -308,6 +315,100 @@ describe('PaymentsService', () => {
 
     expect(result.status).toBe(PaymentStatus.Unknown);
     expect(result.balance).toEqual({ available: '297.50', held: '202.50' });
+  });
+
+  // FR-17 / brief 2.6: commission is 40% of the 2.50 fee = 1.00,
+  // credited to the agent wallet only when the payment completes.
+  const agentService = () =>
+    new PaymentsService(
+      paymentsRepo as never,
+      new FakeWalletRepo() as never,
+      ledgerRepo as never,
+      new FakeDatabase() as never,
+      () => ({ feeAmount: '2.50', commissionAmount: '1.00' }),
+    );
+
+  const payAsAgent = (billReference: string, key = 'agent-key-1') =>
+    service.createPayment(agent, key, {
+      billerCode: 'electroco',
+      serviceCode: 'electricity',
+      billReference,
+      amount: '200.00',
+    });
+
+  const commissionEntries = () =>
+    ledgerRepo.entries.filter(
+      (entry) => entry.type === LedgerEntryType.Commission,
+    );
+
+  beforeEach(async () => {
+    await ledgerRepo.insertEntry(undefined, {
+      wallet_id: 'wallet-agent',
+      type: LedgerEntryType.TopUp,
+      bucket: BalanceBucket.Available,
+      amount: '500.00',
+      reference: 'topup:agent-cash',
+    });
+  });
+
+  it('agent payment completes: commission credited to the agent wallet once', async () => {
+    service = agentService();
+    const result = await payAsAgent('123456');
+
+    expect(result.status).toBe(PaymentStatus.Completed);
+    expect(result.agentId).toBe(agent.id);
+    expect(result.commissionAmount).toBe('1.00');
+    expect(commissionEntries()).toHaveLength(1);
+    expect(commissionEntries()[0]).toMatchObject({
+      wallet_id: 'wallet-agent',
+      bucket: BalanceBucket.Available,
+      amount: '1.00',
+      reference: result.reference,
+    });
+    // 500 top-up - 202.50 total + 1.00 commission.
+    expect(result.balance).toEqual({ available: '298.50', held: '0.00' });
+
+    // Idempotent replay credits nothing again.
+    await payAsAgent('123456');
+    expect(commissionEntries()).toHaveLength(1);
+  });
+
+  it('agent payment refused: no commission is credited', async () => {
+    service = agentService();
+    const result = await payAsAgent('1230000');
+
+    expect(result.status).toBe(PaymentStatus.Refunded);
+    expect(commissionEntries()).toHaveLength(0);
+    expect(result.balance).toEqual({ available: '500.00', held: '0.00' });
+  });
+
+  it('agent payment unknown, then resolved completed: commission credited once', async () => {
+    service = agentService();
+    const unknown = await payAsAgent('1239999');
+    expect(unknown.status).toBe(PaymentStatus.Unknown);
+    expect(commissionEntries()).toHaveLength(0);
+
+    const resolved = await service.resolveUnknown(
+      support,
+      unknown.reference,
+      'completed',
+    );
+    expect(resolved.status).toBe(PaymentStatus.Completed);
+    expect(commissionEntries()).toHaveLength(1);
+
+    // Repeating the resolution moves no money again.
+    await service.resolveUnknown(support, unknown.reference, 'completed');
+    expect(commissionEntries()).toHaveLength(1);
+  });
+
+  it('customer payment earns no commission even if the calculator returns one', async () => {
+    service = agentService();
+    const result = await pay('123456');
+
+    expect(result.status).toBe(PaymentStatus.Completed);
+    expect(result.agentId).toBeNull();
+    expect(result.commissionAmount).toBe('0.00');
+    expect(commissionEntries()).toHaveLength(0);
   });
 
   it('does not execute the payment again during unknown recovery', async () => {

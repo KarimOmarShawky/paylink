@@ -18,6 +18,8 @@ const PAYMENT_COLUMNS = `
   bill_reference,
   amount::text AS amount,
   fee_amount::text AS fee_amount,
+  agent_id,
+  commission_amount::text AS commission_amount,
   total_amount::text AS total_amount,
   status,
   idempotency_key,
@@ -53,6 +55,8 @@ export class PaymentsRepository {
       bill_reference: string;
       amount: string;
       fee_amount: string;
+      agent_id: string | null;
+      commission_amount: string;
       total_amount: string;
       idempotency_key: string;
     },
@@ -68,11 +72,13 @@ export class PaymentsRepository {
           bill_reference,
           amount,
           fee_amount,
+          agent_id,
+          commission_amount,
           total_amount,
           status,
           idempotency_key
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         RETURNING ${PAYMENT_COLUMNS}
       `,
       [
@@ -84,6 +90,8 @@ export class PaymentsRepository {
         data.bill_reference,
         data.amount,
         data.fee_amount,
+        data.agent_id,
+        data.commission_amount,
         data.total_amount,
         PaymentStatus.Initiated,
         data.idempotency_key,

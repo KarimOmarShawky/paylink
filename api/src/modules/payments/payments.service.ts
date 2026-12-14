@@ -80,8 +80,16 @@ export class PaymentsService {
       return this.toDTO(existingPayment, balance);
     }
 
-    const calculatedFee = await this.calculateFee(data, authUser);
-    if (!/^(0|[1-9]\d{0,16})(\.\d{1,2})?$/.test(calculatedFee)) {
+    const calculation = await this.calculateFee(data, authUser);
+    const calculatedFee =
+      typeof calculation === 'string' ? calculation : calculation.feeAmount;
+    const calculatedCommission =
+      typeof calculation === 'string' ? '0.00' : calculation.commissionAmount;
+    const moneyPattern = /^(0|[1-9]\d{0,16})(\.\d{1,2})?$/;
+    if (
+      !moneyPattern.test(calculatedFee) ||
+      !moneyPattern.test(calculatedCommission)
+    ) {
       throw new AppError(
         'Fee calculation returned an invalid amount',
         500,
@@ -89,6 +97,22 @@ export class PaymentsService {
       );
     }
     const feeAmount = fromPiasters(toPiasters(calculatedFee));
+    // FR-17 / brief 2.6: only an agent-assisted payment earns commission
+    // (40% of the fee, calculated by the Fees module). Snapshot it on the
+    // payment now; it is credited when the payment completes, never on
+    // hold, failure or unknown. A commission above the fee is a bug in
+    // the calculator, so refuse instead of inventing money.
+    const isAgent = authUser.role === 'agent';
+    const commissionAmount = isAgent
+      ? fromPiasters(toPiasters(calculatedCommission))
+      : '0.00';
+    if (toPiasters(commissionAmount) > toPiasters(feeAmount)) {
+      throw new AppError(
+        'Commission calculation returned more than the fee',
+        500,
+        false,
+      );
+    }
     const totalAmount = fromPiasters(
       toPiasters(data.amount) + toPiasters(feeAmount),
     );
@@ -143,6 +167,8 @@ export class PaymentsService {
           bill_reference: data.billReference,
           amount: data.amount,
           fee_amount: feeAmount,
+          agent_id: isAgent ? authUser.id : null,
+          commission_amount: commissionAmount,
           total_amount: totalAmount,
           idempotency_key: idempotencyKey,
         });
@@ -591,6 +617,30 @@ export class PaymentsService {
         });
       }
 
+      // FR-17: credit the agent's commission in the same transaction
+      // that completes the payment, so completion and commission can
+      // never split. Settle only runs from sent_to_biller/unknown and
+      // the state guard in move() makes a repeat settle a no-op, so
+      // the commission is credited exactly once. Zero commission
+      // (promotion or plain customer payment) writes no entry, which
+      // also respects the ledger CHECK amount <> 0.
+      if (payment.agent_id && toPiasters(payment.commission_amount) > 0n) {
+        const agentWallet = await this.walletRepository.findByUserIdForUpdate(
+          payment.agent_id,
+          client,
+        );
+        if (!agentWallet) {
+          throw new AppError('Agent wallet not found', 404);
+        }
+        await this.ledgerRepository.insertEntry(client, {
+          wallet_id: agentWallet.id,
+          type: LedgerEntryType.Commission,
+          bucket: BalanceBucket.Available,
+          amount: payment.commission_amount,
+          reference: payment.reference,
+        });
+      }
+
       return this.move(client, payment, PaymentStatus.Completed, null);
     }
 
@@ -781,6 +831,8 @@ export class PaymentsService {
       billReference: payment.bill_reference,
       amount: payment.amount,
       feeAmount: payment.fee_amount,
+      agentId: payment.agent_id,
+      commissionAmount: payment.commission_amount,
       totalAmount: payment.total_amount,
       status: payment.status,
       failureReason: payment.failure_reason,
