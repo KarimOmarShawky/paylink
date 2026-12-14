@@ -13,9 +13,9 @@ import { FeeService } from '../fee/fee.service';
 import type { FeeCalculator } from './payments.ports';
 
 // Wire the payments module: repositories -> service -> controller.
-// The fee calculator and biller executor use their defaults for now;
-// Nada's Fees module and the Biller Integration module plug in here
-// when they are merged, without touching the payment flow.
+// Nada's Fees module is plugged in as the fee calculator below; the
+// biller executor still uses its simulated default until the Biller
+// Integration module is merged.
 const database = Database.getInstance();
 const feeRepository = new FeeRepository(database.getPool());
 const feeService = new FeeService(feeRepository);
@@ -38,6 +38,7 @@ const paymentsService = new PaymentsService(
   walletRepository,
   ledgerRepository,
   database,
+  feeCalculator,
 );
 const paymentsController = new PaymentsController(paymentsService);
 
