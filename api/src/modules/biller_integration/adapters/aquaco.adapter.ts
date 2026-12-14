@@ -1,6 +1,6 @@
 import {
   BillerAdapter, BillerInquiryRequest, BillerInquiryResult,
-  BillerPaymentRequest, BillerPaymentResult,
+  BillerPaymentRequest, BillerPaymentResult, BillerStatusRequest,
 } from '../integration.types';
 import { BillerIntegrationError } from '../integration.errors';
 import { DEFAULT_TIMEOUT_MS, postXml } from '../http';
@@ -45,6 +45,24 @@ export class AquaCoAdapter implements BillerAdapter {
   async pay(request: BillerPaymentRequest): Promise<BillerPaymentResult> {
     const xml = `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><Payment><TransactionId>${xmlEscape(request.transactionId)}</TransactionId><BillReference>${xmlEscape(request.billerReference)}</BillReference><ServiceType>${xmlEscape(request.serviceType)}</ServiceType><AccountNumber>${xmlEscape(request.accountNumber)}</AccountNumber><AmountEgp>${xmlEscape(request.billAmountEgp)}</AmountEgp></Payment></soap:Body></soap:Envelope>`;
     const { data } = await postXml<string>(this.endpoint, xml, { SOAPAction: this.soapAction }, this.timeoutMs);
+    const status = (tag(data, 'Status') ?? '').toLowerCase();
+    const mapped: BillerPaymentResult['status'] =
+      ['success', 'completed'].includes(status) ? 'completed' :
+      ['failed', 'rejected'].includes(status) ? 'failed' :
+      ['pending', 'accepted'].includes(status) ? 'pending' : 'unknown';
+    return {
+      billerCode: this.code,
+      transactionId: request.transactionId,
+      status: mapped,
+      providerReference: tag(data, 'ProviderReference'),
+      errorCode: tag(data, 'ErrorCode'),
+      message: tag(data, 'Message'),
+      rawResponse: data,
+    };
+  }
+  async queryStatus(request: BillerStatusRequest): Promise<BillerPaymentResult> {
+    const xml = `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><StatusQuery><TransactionId>${xmlEscape(request.transactionId)}</TransactionId><ServiceType>${xmlEscape(request.serviceType)}</ServiceType><AccountNumber>${xmlEscape(request.accountNumber)}</AccountNumber></StatusQuery></soap:Body></soap:Envelope>`;
+    const { data } = await postXml<string>(this.endpoint, xml, { SOAPAction: this.soapAction }, this.timeoutMs, false);
     const status = (tag(data, 'Status') ?? '').toLowerCase();
     const mapped: BillerPaymentResult['status'] =
       ['success', 'completed'].includes(status) ? 'completed' :

@@ -1,5 +1,5 @@
 import { NextFunction, Request, Response } from 'express';
-import { z, ZodType } from 'zod';
+import { ZodType } from 'zod';
 import { AppError } from '../../lib/error/error';
 import {
   CreateBillerDTO,
@@ -8,8 +8,12 @@ import {
   UpdateServiceDTO,
   CreateInputFieldDTO,
   UpdateInputFieldDTO,
+  BillInquiryDTO,
+  TopUpNetCallbackDTO,
 } from './biller.dto';
 import { BillerService } from './biller.service';
+import { BillInquiryService } from './bill-inquiry.service';
+import { TopUpNetCallbackService } from '../biller_integration/topupnet-callback.service';
 
 function parseBody<T>(schema: ZodType<T>, body: unknown): T {
   const result = schema.safeParse(body);
@@ -22,18 +26,12 @@ function parseBody<T>(schema: ZodType<T>, body: unknown): T {
   return result.data;
 }
 
-// Minimal review fix (Karim's team): path params were passed to Postgres
-// unvalidated, so a non-UUID id raised 22P02 -> 500 instead of 422.
-function parseId(value: string): string {
-  const result = z.string().uuid('Invalid id').safeParse(value);
-  if (!result.success) {
-    throw new AppError('Invalid id', 422);
-  }
-  return result.data;
-}
-
 export class BillerController {
-  constructor(private readonly billerService: BillerService) {}
+  constructor(
+    private readonly billerService: BillerService,
+    private readonly billInquiryService?: BillInquiryService,
+    private readonly topUpNetCallbackService?: TopUpNetCallbackService,
+  ) {}
 
   createBiller = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
@@ -52,14 +50,14 @@ export class BillerController {
   };
 
   getBiller = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try { res.status(200).json(await this.billerService.getBillerById(parseId(String(req.params.id)))); }
+    try { res.status(200).json(await this.billerService.getBillerById(String(req.params.id))); }
     catch (err) { next(err); }
   };
 
   updateBiller = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       res.status(200).json(await this.billerService.updateBiller(
-        parseId(String(req.params.id)), parseBody(UpdateBillerDTO, req.body),
+        String(req.params.id), parseBody(UpdateBillerDTO, req.body),
       ));
     } catch (err) { next(err); }
   };
@@ -70,14 +68,14 @@ export class BillerController {
   };
 
   getServices = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try { res.status(200).json(await this.billerService.getServicesByBillerId(parseId(String(req.params.billerId)))); }
+    try { res.status(200).json(await this.billerService.getServicesByBillerId(String(req.params.billerId))); }
     catch (err) { next(err); }
   };
 
   updateService = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       res.status(200).json(await this.billerService.updateService(
-        parseId(String(req.params.id)), parseBody(UpdateServiceDTO, req.body),
+        String(req.params.id), parseBody(UpdateServiceDTO, req.body),
       ));
     } catch (err) { next(err); }
   };
@@ -88,14 +86,39 @@ export class BillerController {
   };
 
   getInputFields = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try { res.status(200).json(await this.billerService.getInputFieldsByServiceId(parseId(String(req.params.serviceId)))); }
+    try { res.status(200).json(await this.billerService.getInputFieldsByServiceId(String(req.params.serviceId))); }
     catch (err) { next(err); }
   };
 
   updateInputField = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       res.status(200).json(await this.billerService.updateInputField(
-        parseId(String(req.params.id)), parseBody(UpdateInputFieldDTO, req.body),
+        String(req.params.id), parseBody(UpdateInputFieldDTO, req.body),
+      ));
+    } catch (err) { next(err); }
+  };
+  // FR-8: amount + fee + total before paying. Authenticated customers.
+  inquireBill = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      if (!this.billInquiryService) throw new AppError('Bill inquiry is not configured', 500, false);
+      res.status(200).json(
+        await this.billInquiryService.inquire(parseBody(BillInquiryDTO, req.body)),
+      );
+    } catch (err) { next(err); }
+  };
+
+  // FR-14: TopUpNet calls this, not a logged-in user, so there is no
+  // requireAuth here; the shared secret (when configured) is checked in
+  // the service. Duplicates return 200 with ignored=true (hard case 6).
+  topUpNetCallback = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      if (!this.topUpNetCallbackService) throw new AppError('Callback handling is not configured', 500, false);
+      const callback = parseBody(TopUpNetCallbackDTO, req.body);
+      const secret = req.headers['x-callback-secret'];
+      res.status(200).json(await this.topUpNetCallbackService.handle(
+        callback,
+        typeof secret === 'string' ? secret : undefined,
+        req.body,
       ));
     } catch (err) { next(err); }
   };

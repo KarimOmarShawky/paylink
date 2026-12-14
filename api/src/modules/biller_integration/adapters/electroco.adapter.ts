@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import {
   BillerAdapter, BillerInquiryRequest, BillerInquiryResult,
-  BillerPaymentRequest, BillerPaymentResult,
+  BillerPaymentRequest, BillerPaymentResult, BillerStatusRequest,
 } from '../integration.types';
 import { BillerIntegrationError } from '../integration.errors';
 import { egpToPiastres, piastresToEgp } from '../money';
@@ -75,6 +75,31 @@ export class ElectroCoAdapter implements BillerAdapter {
       billerCode: this.code,
       transactionId: request.transactionId,
       status,
+      providerReference: response.data.reference,
+      errorCode: response.data.error_code,
+      message: response.data.message,
+      rawResponse: response.data,
+    };
+  }
+
+  async queryStatus(request: BillerStatusRequest): Promise<BillerPaymentResult> {
+    const serialized = JSON.stringify({
+      transaction_id: request.transactionId,
+      service_type: request.serviceType,
+      account_number: request.accountNumber,
+    });
+    // Read-only re-query: a timeout here is safe to retry (sideEffect=false).
+    const response = await postJson<ElectroResponse>(
+      `${this.baseUrl}/v2/status`,
+      serialized,
+      { 'x-signature': this.signature(serialized) },
+      this.timeoutMs,
+      false,
+    );
+    return {
+      billerCode: this.code,
+      transactionId: request.transactionId,
+      status: this.mapStatus(response.data.status),
       providerReference: response.data.reference,
       errorCode: response.data.error_code,
       message: response.data.message,

@@ -1,6 +1,6 @@
 import {
   BillerAdapter, BillerInquiryRequest, BillerInquiryResult,
-  BillerPaymentRequest, BillerPaymentResult,
+  BillerPaymentRequest, BillerPaymentResult, BillerStatusRequest,
 } from '../integration.types';
 import { BillerIntegrationError } from '../integration.errors';
 import { DEFAULT_TIMEOUT_MS, postJson } from '../http';
@@ -27,6 +27,8 @@ export class TopUpNetAdapter implements BillerAdapter {
       account_reference: request.accountReference,
       service_type: request.serviceType,
       client_reference: request.clientReference,
+      // Mobile top-up has no fixed bill: the customer picks the amount.
+      ...(request.amountEgp ? { amount_egp: request.amountEgp } : {}),
     }, {}, this.timeoutMs, false);
     if (!data.reference || !data.amount_egp) {
       throw new BillerIntegrationError('Malformed TopUpNet inquiry response', 'INVALID_RESPONSE', data);
@@ -51,11 +53,7 @@ export class TopUpNetAdapter implements BillerAdapter {
       callback_url: request.callbackUrl ?? this.callbackUrl,
     }, {}, this.timeoutMs);
 
-    const providerStatus = (data.status ?? '').toLowerCase();
-    const status: BillerPaymentResult['status'] =
-      ['success', 'completed'].includes(providerStatus) ? 'completed' :
-      ['failed', 'rejected'].includes(providerStatus) ? 'failed' :
-      ['accepted', 'pending', 'processing'].includes(providerStatus) ? 'pending' : 'unknown';
+    const status = this.mapStatus(data.status);
 
     return {
       billerCode: this.code,
@@ -66,5 +64,28 @@ export class TopUpNetAdapter implements BillerAdapter {
       message: data.message,
       rawResponse: data,
     };
+  }
+  async queryStatus(request: BillerStatusRequest): Promise<BillerPaymentResult> {
+    const { data } = await postJson<TopUpResponse>(`${this.baseUrl}/status`, {
+      transaction_id: request.transactionId,
+      service_type: request.serviceType,
+      account_number: request.accountNumber,
+    }, {}, this.timeoutMs, false);
+    return {
+      billerCode: this.code,
+      transactionId: request.transactionId,
+      status: this.mapStatus(data.status),
+      providerReference: data.reference,
+      errorCode: data.error_code,
+      message: data.message,
+      rawResponse: data,
+    };
+  }
+
+  private mapStatus(value?: string): BillerPaymentResult['status'] {
+    const providerStatus = (value ?? '').toLowerCase();
+    return ['success', 'completed'].includes(providerStatus) ? 'completed' :
+      ['failed', 'rejected'].includes(providerStatus) ? 'failed' :
+      ['accepted', 'pending', 'processing'].includes(providerStatus) ? 'pending' : 'unknown';
   }
 }

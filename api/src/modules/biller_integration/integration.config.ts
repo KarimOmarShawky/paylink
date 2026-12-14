@@ -7,6 +7,9 @@ export interface BillerIntegrationConfig {
   aquaCoSoapAction?: string;
   topUpNetBaseUrl: string;
   topUpNetCallbackUrl?: string;
+  /** Shared secret TopUpNet must send as x-callback-secret. When unset
+   *  (local dev only) callbacks are accepted without it and logged. */
+  topUpNetCallbackSecret?: string;
   timeoutMs: number;
 }
 
@@ -29,6 +32,7 @@ export function loadBillerIntegrationConfig(env: NodeJS.ProcessEnv = process.env
     aquaCoSoapAction: opt(env, 'AQUACO_SOAP_ACTION'),
     topUpNetBaseUrl: opt(env, 'TOPUPNET_BASE_URL') ?? 'http://localhost:4003',
     topUpNetCallbackUrl: opt(env, 'TOPUPNET_CALLBACK_URL'),
+    topUpNetCallbackSecret: opt(env, 'TOPUPNET_CALLBACK_SECRET'),
     timeoutMs: Number.isFinite(timeout) && timeout > 0 ? timeout : DEFAULT_TIMEOUT_MS,
   };
 }

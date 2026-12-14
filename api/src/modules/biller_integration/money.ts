@@ -22,3 +22,13 @@ export function piastresToEgp(value: string | bigint): string {
   const fraction = (amount % 100n).toString().padStart(2, '0');
   return `${whole}.${fraction}`;
 }
+
+/** Normalize an EGP decimal string to exactly two decimal places. */
+export function normalizeEgp(value: string): string {
+  return piastresToEgp(egpToPiastres(value.trim()));
+}
+
+/** Add two EGP decimal strings exactly (integer piastres, never floats). */
+export function addEgp(a: string, b: string): string {
+  return piastresToEgp(BigInt(egpToPiastres(a.trim())) + BigInt(egpToPiastres(b.trim())));
+}

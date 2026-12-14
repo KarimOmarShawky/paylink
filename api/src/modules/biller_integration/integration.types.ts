@@ -4,6 +4,16 @@ export interface BillerInquiryRequest {
   accountReference: string;
   serviceType: string;
   clientReference: string;
+  /** Top-up only: the amount the customer chose. Billers with a fixed
+   *  bill amount (ElectroCo/AquaCo) ignore it. */
+  amountEgp?: string;
+}
+
+/** Re-query an earlier payment without paying again (FR-13 retries). */
+export interface BillerStatusRequest {
+  transactionId: string;
+  serviceType: string;
+  accountNumber: string;
 }
 
 export interface BillerInquiryResult {
@@ -52,4 +62,7 @@ export interface BillerAdapter {
   readonly code: BillerIntegrationCode;
   inquire(request: BillerInquiryRequest): Promise<BillerInquiryResult>;
   pay(request: BillerPaymentRequest): Promise<BillerPaymentResult>;
+  /** Ask for the final outcome of a payment already sent. Must never
+   *  create a new payment at the biller. */
+  queryStatus(request: BillerStatusRequest): Promise<BillerPaymentResult>;
 }

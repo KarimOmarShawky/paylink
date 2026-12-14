@@ -69,7 +69,7 @@ export class BillerRepository {
     const query = `
       SELECT ${BILLER_COLUMNS}
       FROM billers
-      WHERE code = $1
+      WHERE upper(code) = upper($1)
       LIMIT 1
     `;
 
@@ -375,4 +375,20 @@ export class BillerRepository {
     return result.rows;
   }
 
+  // One active service of a biller, for bill inquiry (FR-8). Disabled
+  // services and services of disabled billers are not inquirable; the
+  // caller checks the biller status separately for a clearer error.
+  async findActiveServiceByType(
+    billerId: string,
+    serviceType: string,
+  ): Promise<Service | null> {
+    const result = await this.db.query<Service>(
+      `SELECT id, biller_id, service_type, name, min_amount, max_amount, is_active
+       FROM services
+       WHERE biller_id = $1 AND lower(service_type) = lower($2) AND is_active = TRUE
+       LIMIT 1`,
+      [billerId, serviceType],
+    );
+    return result.rows[0] ?? null;
+  }
 }

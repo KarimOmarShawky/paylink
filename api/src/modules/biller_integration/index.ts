@@ -5,6 +5,12 @@ import { AquaCoAdapter } from './adapters/aquaco.adapter';
 import { TopUpNetAdapter } from './adapters/topupnet.adapter';
 
 import { BillerIntegrationConfig, loadBillerIntegrationConfig } from './integration.config';
+import {
+  BillerExecutor,
+  BillerStatusQuery,
+  createBillerExecutor,
+  createBillerStatusQuery,
+} from './biller-executor';
 
 export function createBillerAdapterFactory(
   config: BillerIntegrationConfig = loadBillerIntegrationConfig(),
@@ -22,3 +28,20 @@ export * from './money';
 export * from './integration.config';
 export * from './biller-adapter.factory';
 export * from './biller-adapter.registry';
+
+/** Executor wired from environment config, ready to inject into
+ *  PaymentsService instead of the simulated biller. */
+export function createDefaultBillerExecutor(
+  config: BillerIntegrationConfig = loadBillerIntegrationConfig(),
+): BillerExecutor {
+  return createBillerExecutor(createBillerAdapterFactory(config));
+}
+
+/** Status re-query wired from environment config (FR-13). */
+export function createDefaultBillerStatusQuery(
+  config: BillerIntegrationConfig = loadBillerIntegrationConfig(),
+): BillerStatusQuery {
+  return createBillerStatusQuery(createBillerAdapterFactory(config));
+}
+
+export * from './biller-executor';
