@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../../lib/auth/auth.middleware';
 import { Database } from '../../lib/db';
+import { idempotencyMiddleware } from '../../lib/idempotency/idempotency';
 import { LedgerRepository } from '../ledger/ledger.repo';
 import { WalletRepository } from '../wallet/wallet.repo';
 import { RefundController } from './refund.controller';
@@ -15,6 +16,6 @@ const refundService = new RefundService(refundRepository, walletRepository, ledg
 const refundController = new RefundController(refundService);
 
 export const refundRoutes = Router();
-refundRoutes.post('/', requireAuth, refundController.createRequest);
+refundRoutes.post('/', requireAuth, idempotencyMiddleware({ required: true }), refundController.createRequest);
 refundRoutes.get('/', requireAuth, refundController.listRequests);
 refundRoutes.patch('/:id/review', requireAuth, requireRole('support', 'admin'), refundController.reviewRequest);

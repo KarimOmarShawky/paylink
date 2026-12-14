@@ -50,7 +50,7 @@ export class RefundRepository {
     const result = await client.query<RefundRequest>(
       `UPDATE refund_requests
        SET status = $2, reviewed_by = $3, rejection_reason = $4, reviewed_at = NOW()
-       WHERE id = $1 AND status = 'Pending'
+       WHERE id = $1 AND status = 'pending'
        RETURNING ${REFUND_COLUMNS}`,
       [id, status, reviewerId, reason],
     );
@@ -69,7 +69,7 @@ export class RefundRepository {
 
   async listPending(): Promise<RefundRequest[]> {
     const result = await this.db.query<RefundRequest>(
-      `SELECT ${REFUND_COLUMNS} FROM refund_requests WHERE status = 'Pending' ORDER BY created_at ASC`,
+      `SELECT ${REFUND_COLUMNS} FROM refund_requests WHERE status = 'pending' ORDER BY created_at ASC`,
     );
     return result.rows;
   }

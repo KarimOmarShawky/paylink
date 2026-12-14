@@ -10,9 +10,9 @@ export const RefundParamsDTO = z.object({
 });
 
 export const ReviewRefundDTO = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('Approved') }),
+  z.object({ status: z.literal('approved') }),
   z.object({
-    status: z.literal('Rejected'),
+    status: z.literal('rejected'),
     rejectionReason: z.string().trim().min(1, 'Rejection reason is required').max(1000),
   }),
 ]);

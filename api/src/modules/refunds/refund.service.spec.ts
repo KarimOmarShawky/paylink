@@ -1,7 +1,6 @@
 import { PoolClient } from 'pg';
 import { AuthenticatedUser } from '../../lib/auth/auth.middleware';
 import { Database } from '../../lib/db';
-import { AppError } from '../../lib/error/error';
 import { BalanceBucket, LedgerEntryType } from '../ledger/ledger.model';
 import { RefundRequest, RefundRequestStatus } from './refund.model';
 import { RefundRepository } from './refund.repo';
@@ -106,7 +105,7 @@ describe('RefundService', () => {
     expect(refunds.create).not.toHaveBeenCalled();
   });
 
-  it('converts a duplicate payment refund request into a conflict error', async () => {
+  it('converts a duplicate active or approved refund request into a conflict error', async () => {
     refunds.findPaymentForUpdate.mockResolvedValue({
       id: 'payment-1',
       user_id: customer.id,
@@ -136,7 +135,7 @@ describe('RefundService', () => {
       reviewed_at: new Date(),
     });
 
-    await service.reviewRequest(support, pendingRequest.id, { status: 'Approved' });
+    await service.reviewRequest(support, pendingRequest.id, { status: 'approved' });
 
     expect(ledger.insertEntry).toHaveBeenCalledWith(client, {
       wallet_id: 'wallet-1',
@@ -165,7 +164,7 @@ describe('RefundService', () => {
     });
 
     await service.reviewRequest(support, pendingRequest.id, {
-      status: 'Rejected',
+      status: 'rejected',
       rejectionReason: 'Not eligible',
     });
 
@@ -186,7 +185,7 @@ describe('RefundService', () => {
     });
 
     await expect(
-      service.reviewRequest(support, pendingRequest.id, { status: 'Approved' }),
+      service.reviewRequest(support, pendingRequest.id, { status: 'approved' }),
     ).rejects.toMatchObject({ statusCode: 409 });
     expect(ledger.insertEntry).not.toHaveBeenCalled();
   });

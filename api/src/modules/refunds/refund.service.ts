@@ -55,7 +55,7 @@ export class RefundService {
         throw new AppError('Refund request has already been reviewed', 409);
       }
 
-      if (decision.status === 'Approved') {
+      if (decision.status === 'approved') {
         const wallet = await this.walletRepository.findByUserIdForUpdate(request.user_id, client);
         if (!wallet) throw new AppError('Wallet not found', 404);
         await this.ledgerRepository.insertEntry(client, {
@@ -70,9 +70,9 @@ export class RefundService {
       return this.refundRepository.updateReview(
         client,
         request.id,
-        decision.status === 'Approved' ? RefundRequestStatus.Approved : RefundRequestStatus.Rejected,
+        decision.status === 'approved' ? RefundRequestStatus.Approved : RefundRequestStatus.Rejected,
         reviewer.id,
-        decision.status === 'Rejected' ? decision.rejectionReason : null,
+        decision.status === 'rejected' ? decision.rejectionReason : null,
       );
     });
   }
