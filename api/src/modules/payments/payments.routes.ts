@@ -22,7 +22,9 @@ const feeService = new FeeService(feeRepository);
 
 const feeCalculator: FeeCalculator = async (input, authUser) => {
   const result = await feeService.calculateFee({
-    serviceType: input.serviceCode,
+    // Seeded fee rules use lowercase service types (electricity, water,
+    // mobile_topup, internet); match them regardless of client casing.
+    serviceType: input.serviceCode.toLowerCase(),
     billerCode: input.billerCode,
     amount: input.amount,
     isAgentAssisted: authUser?.role === 'agent',
