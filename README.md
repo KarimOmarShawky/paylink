@@ -32,14 +32,15 @@ curl http://localhost:3000/health
 ### First run only: create the tables
 
 Migrations are plain SQL in `api/src/lib/migrations/` and are not applied
-automatically yet. On a fresh database, run them once, in filename order
-(`001_user.sql`, `002_wallet.sql`, `003_ledger.sql`, `005_payment.sql`,
-`006_fee.sql`):
+automatically yet, so on a fresh database the API starts and `/health`
+answers, but the user/payment endpoints fail until the tables exist.
+Run the migrations once, in filename order (`001_user.sql`,
+`002_wallet.sql`, `003_ledger.sql`, `005_payment.sql`, `006_fee.sql`),
+from inside the `api/` folder you are already in:
 
 ```bash
-for f in api/src/lib/migrations/*.sql; do
-  docker compose -f api/docker-compose.yml exec -T db \
-    psql -U paylink -d paylink_db < "$f"
+for f in src/lib/migrations/*.sql; do
+  docker compose exec -T db psql -U paylink -d paylink_db < "$f"
 done
 ```
 
@@ -73,7 +74,7 @@ without it they are skipped.
 | `wallet` | Top-up by card / agent cash, owner-only, mandatory `Idempotency-Key` |
 | `ledger` | Signed entries, available/held buckets, balance and history derived from entries |
 | `payments` | State-pattern life cycle, hold → biller call → charge/release, Unknown recovery with re-query at 1/5/15 minutes, FR-18 limits from config, retry command for payment status queries |
-| `fee` | Fee calculation (`POST /fees/calculate`), fee rules and promotions, agent commission |
+| `fee` | Fee calculation (`POST /fees/calculate`), fee rules and promotions, agent commission calculation (crediting the agent's wallet, FR-17, is not wired yet) |
 
 Still in open pull requests, not on main yet: notifications and the biller
 catalog/integration. They join main through the merge order in the project
@@ -94,6 +95,10 @@ docs; until then payments use the simulated biller.
   auto-refunded.
 - **Limits, biller timeout, and retry delays** live in environment config
   (see `api/.env.example`), not in code.
+- **Service codes** for payments/fees are the seeded fee-rule types:
+  `electricity` and `water` (fixed 2.50 EGP), `mobile_topup` (1.5%,
+  minimum 1 EGP), and `internet` (tiered 2/4 EGP). An unknown service
+  code has no fee rule, so fee calculation for it returns `404`.
 
 ## Docs
 

@@ -10,8 +10,9 @@ curl http://localhost:3000/health
 ```
 
 First run on a fresh database: apply the SQL migrations in
-`src/lib/migrations/` in filename order (they are not applied
-automatically yet):
+`src/lib/migrations/` in filename order, from this `api/` folder (they
+are not applied automatically yet; until they run, `/health` answers
+but the user/payment endpoints fail because the tables do not exist):
 
 ```bash
 for f in src/lib/migrations/*.sql; do
