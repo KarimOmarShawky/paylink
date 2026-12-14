@@ -40,9 +40,8 @@ describe('Payment State Pattern', () => {
     expect(context.status).toBe(PaymentStatus.Initiated);
   });
 
-  it('keeps completed, refunded and rejected final', () => {
+  it('keeps refunded and rejected final, completed only exits to refunded (FR-27)', () => {
     for (const status of [
-      PaymentStatus.Completed,
       PaymentStatus.Refunded,
       PaymentStatus.Rejected,
     ]) {
@@ -52,5 +51,10 @@ describe('Payment State Pattern', () => {
       );
       expect(context.status).toBe(status);
     }
+  });
+  it('allows completed -> refunded for an approved refund only', () => {
+    const context = new PaymentContext(PaymentStatus.Completed);
+    context.request(PaymentStatus.Refunded);
+    expect(context.status).toBe(PaymentStatus.Refunded);
   });
 });

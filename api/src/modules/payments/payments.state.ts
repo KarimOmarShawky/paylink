@@ -112,7 +112,10 @@ export class CompletedState extends PaymentStateBase {
   readonly status = PaymentStatus.Completed;
 
   change(context: PaymentContext, next: PaymentStatus): void {
-    this.changeTo(context, next, []);
+    // FR-27 exception: an approved refund of a completed payment.
+    // Brief 2.5 calls Completed final; support-approved refund is the
+    // only way out, and it is recorded in payment_state_changes.
+    this.changeTo(context, next, [PaymentStatus.Refunded]);
   }
 }
 
