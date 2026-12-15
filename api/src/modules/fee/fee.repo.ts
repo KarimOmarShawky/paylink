@@ -54,7 +54,7 @@ export class FeeRepository {
       `
         SELECT ${FEE_RULE_COLUMNS}
         FROM fee_rules
-        WHERE service_type = $1
+        WHERE lower(service_type) = lower($1)
           AND is_active = true
           AND (
             ($2::text IS NOT NULL AND lower(biller_code) = lower($2))
@@ -143,7 +143,7 @@ export class FeeRepository {
         SELECT ${FEE_PROMOTION_COLUMNS}
         FROM fee_promotions
         WHERE lower(biller_code) = lower($1)
-          AND (service_type IS NULL OR service_type = $2)
+          AND (service_type IS NULL OR lower(service_type) = lower($2))
           AND is_active = true
           AND start_at <= $3
           AND end_at >= $3

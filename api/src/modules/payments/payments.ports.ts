@@ -2,8 +2,9 @@ import type { AuthenticatedUser } from '../../lib/auth/auth.middleware';
 import { CreatePaymentDTOType } from './payments.dto';
 import { Payment } from './payments.model';
 
-// Nada's Fees module is not merged yet. When it is, pass its calculator
-// here instead of the default; the payment flow does not change.
+// Nada's Fees module calculator is passed in from payments.routes.ts;
+// the default in PaymentsService (fee 0.00) is only for tests that do
+// not inject one.
 export type FeeCalculator = (
   input: CreatePaymentDTOType,
   authUser?: AuthenticatedUser,

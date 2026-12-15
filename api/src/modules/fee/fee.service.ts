@@ -114,6 +114,15 @@ export class PromotionFeeStrategy implements FeeCalculationStrategy {
 export class FeeService {
   constructor(private readonly feeRepository: FeeRepository) {}
 
+  // Seeded rules use lowercase snake_case service types (electricity,
+  // mobile_topup, ...). Normalize every entry point the same way so a
+  // client sending 'Electricity' or 'mobile-topup' still matches the
+  // FR-16 rule instead of getting a 404, and a promotion created with
+  // a mixed-case service type still applies.
+  private normalizeServiceType(serviceType: string): string {
+    return serviceType.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  }
+
   private toFeeRuleDTO(rule: FeeRule): FeeRuleDTO {
     return {
       id: rule.id,
@@ -215,8 +224,9 @@ export class FeeService {
     data: CalculateFeeDTOType,
   ): Promise<CalculateFeeResponseDTO> {
     const billerCode = data.billerCode ?? null;
+    const serviceType = this.normalizeServiceType(data.serviceType);
     const rule = await this.feeRepository.findActiveRule(
-      data.serviceType,
+      serviceType,
       billerCode,
     );
 
@@ -228,7 +238,7 @@ export class FeeService {
     const promotion = billerCode
       ? await this.feeRepository.findActivePromotion(
           billerCode,
-          data.serviceType,
+          serviceType,
           evaluatedAt,
         )
       : null;
@@ -247,7 +257,7 @@ export class FeeService {
       : '0.00';
 
     return {
-      serviceType: data.serviceType,
+      serviceType,
       billerCode,
       billAmount: formatPiastersToMoney(billAmountPiasters),
       feeAmount,
@@ -302,7 +312,21 @@ export class FeeService {
 
     this.validateMergedRule(merged);
 
-    const updated = await this.feeRepository.updateRule(id, merged);
+    let updated;
+    try {
+      updated = await this.feeRepository.updateRule(id, merged);
+    } catch (error) {
+      // Activating a rule while another active rule already covers the
+      // same service/biller hits the partial unique indexes in
+      // 006_fee.sql. That is a conflict the admin can resolve, not a 500.
+      if ((error as { code?: string }).code === '23505') {
+        throw new AppError(
+          'Another active fee rule already covers this service type and biller',
+          409,
+        );
+      }
+      throw error;
+    }
 
     if (!updated) {
       throw new AppError('Fee rule not found', 404);
@@ -356,7 +380,9 @@ export class FeeService {
   ): Promise<FeePromotionDTO> {
     const promotion = await this.feeRepository.createPromotion({
       biller_code: data.billerCode,
-      service_type: data.serviceType ?? null,
+      service_type: data.serviceType
+        ? this.normalizeServiceType(data.serviceType)
+        : null,
       start_at: new Date(data.startAt),
       end_at: new Date(data.endAt),
     });
