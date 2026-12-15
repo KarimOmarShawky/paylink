@@ -11,6 +11,9 @@ export interface FeeCalculation {
   commissionAmount: string;
 }
 
+// Nada's Fees module calculator is passed in from payments.routes.ts;
+// the default in PaymentsService (fee 0.00) is only for tests that do
+// not inject one.
 export type FeeCalculator = (
   input: CreatePaymentDTOType,
   authUser?: AuthenticatedUser,

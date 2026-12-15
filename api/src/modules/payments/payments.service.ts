@@ -599,11 +599,17 @@ export class PaymentsService {
     outcome: BillerOutcome,
   ): Promise<Payment> {
     if (outcome === 'completed') {
+      // The hold reserved total_amount (= amount + fee_amount) in the
+      // held bucket. Settle it as two entries that sum to -total_amount:
+      // charge is the bill amount only, fee is the fee only. Charging
+      // -total_amount plus a -fee_amount entry would deduct the fee
+      // twice; charging -total_amount plus a 0.00 fee entry (the old
+      // behaviour) hid the fee from ledger sums by type.
       await this.ledgerRepository.insertEntry(client, {
         wallet_id: walletId,
         type: LedgerEntryType.Charge,
         bucket: BalanceBucket.Held,
-        amount: negateMoney(payment.total_amount),
+        amount: negateMoney(payment.amount),
         reference: payment.reference,
       });
 
@@ -612,7 +618,7 @@ export class PaymentsService {
           wallet_id: walletId,
           type: LedgerEntryType.Fee,
           bucket: BalanceBucket.Held,
-          amount: '0.00',
+          amount: negateMoney(payment.fee_amount),
           reference: payment.reference,
         });
       }

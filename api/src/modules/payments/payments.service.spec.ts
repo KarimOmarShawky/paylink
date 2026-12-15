@@ -303,6 +303,64 @@ describe('PaymentsService', () => {
     expect(result.balance).toEqual({ available: '297.50', held: '0.00' });
   });
 
+  it('splits a completed payment into charge = amount and fee = feeAmount', async () => {
+    const result = await pay('123456');
+
+    const entries = ledgerRepo.entries
+      .filter((entry) => entry.reference === result.reference)
+      .map((entry) => [entry.type, entry.bucket, entry.amount]);
+
+    // Hold reserves the total (200.00 + 2.50); settling deducts that
+    // same total exactly once, split by type so ledger sums by type
+    // show the real fee instead of a 0.00 marker.
+    expect(entries).toEqual([
+      [LedgerEntryType.Hold, BalanceBucket.Available, '-202.50'],
+      [LedgerEntryType.Hold, BalanceBucket.Held, '202.50'],
+      [LedgerEntryType.Charge, BalanceBucket.Held, '-200.00'],
+      [LedgerEntryType.Fee, BalanceBucket.Held, '-2.50'],
+    ]);
+    expect(result.balance).toEqual({ available: '297.50', held: '0.00' });
+  });
+
+  it('writes no fee entry when the fee is zero', async () => {
+    service = new PaymentsService(
+      paymentsRepo as never,
+      new FakeWalletRepo() as never,
+      ledgerRepo as never,
+      new FakeDatabase() as never,
+      () => '0.00',
+    );
+
+    const result = await pay('123456');
+
+    const entries = ledgerRepo.entries
+      .filter((entry) => entry.reference === result.reference)
+      .map((entry) => [entry.type, entry.bucket, entry.amount]);
+
+    expect(entries).toEqual([
+      [LedgerEntryType.Hold, BalanceBucket.Available, '-200.00'],
+      [LedgerEntryType.Hold, BalanceBucket.Held, '200.00'],
+      [LedgerEntryType.Charge, BalanceBucket.Held, '-200.00'],
+    ]);
+    expect(result.balance).toEqual({ available: '300.00', held: '0.00' });
+  });
+
+  it('releases the full total and writes no charge/fee on refusal', async () => {
+    const result = await pay('1230000');
+
+    const entries = ledgerRepo.entries
+      .filter((entry) => entry.reference === result.reference)
+      .map((entry) => [entry.type, entry.bucket, entry.amount]);
+
+    expect(entries).toEqual([
+      [LedgerEntryType.Hold, BalanceBucket.Available, '-202.50'],
+      [LedgerEntryType.Hold, BalanceBucket.Held, '202.50'],
+      [LedgerEntryType.Release, BalanceBucket.Held, '-202.50'],
+      [LedgerEntryType.Release, BalanceBucket.Available, '202.50'],
+    ]);
+    expect(result.balance).toEqual({ available: '500.00', held: '0.00' });
+  });
+
   it('refuses at the biller: hold is released and payment is refunded', async () => {
     const result = await pay('1230000');
 
