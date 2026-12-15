@@ -13,16 +13,18 @@ import { FeeService } from '../fee/fee.service';
 import type { FeeCalculator } from './payments.ports';
 
 // Wire the payments module: repositories -> service -> controller.
-// The fee calculator and biller executor use their defaults for now;
-// Nada's Fees module and the Biller Integration module plug in here
-// when they are merged, without touching the payment flow.
+// Nada's Fees module is plugged in as the fee calculator below; the
+// biller executor still uses its simulated default until the Biller
+// Integration module is merged.
 const database = Database.getInstance();
 const feeRepository = new FeeRepository(database.getPool());
 const feeService = new FeeService(feeRepository);
 
 const feeCalculator: FeeCalculator = async (input, authUser) => {
   const result = await feeService.calculateFee({
-    serviceType: input.serviceCode,
+    // Seeded fee rules use lowercase service types (electricity, water,
+    // mobile_topup, internet); match them regardless of client casing.
+    serviceType: input.serviceCode.toLowerCase(),
     billerCode: input.billerCode,
     amount: input.amount,
     isAgentAssisted: authUser?.role === 'agent',
@@ -38,6 +40,7 @@ const paymentsService = new PaymentsService(
   walletRepository,
   ledgerRepository,
   database,
+  feeCalculator,
 );
 const paymentsController = new PaymentsController(paymentsService);
 

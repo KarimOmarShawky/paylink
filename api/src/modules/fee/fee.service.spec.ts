@@ -119,7 +119,12 @@ class FakeFeeRepo {
     return [...this.rules];
   }
 
+  failUpdateWithUniqueViolation = false;
+
   async updateRule(id: string, data: UpdateFeeRuleRecord) {
+    if (this.failUpdateWithUniqueViolation) {
+      throw Object.assign(new Error('duplicate key'), { code: '23505' });
+    }
     const index = this.rules.findIndex((rule) => rule.id === id);
     if (index === -1) {
       return null;
@@ -392,6 +397,51 @@ describe('FeeService', () => {
     await expect(
       feeService.updateRule('missing-id', { fixedAmount: '5.00' }),
     ).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('matches FR-16 rules regardless of service type casing or separators', async () => {
+    const electricity = await feeService.calculateFee({
+      serviceType: ' Electricity ',
+      amount: '350.00',
+      isAgentAssisted: false,
+    });
+    expect(electricity).toMatchObject({
+      serviceType: 'electricity',
+      feeAmount: '2.50',
+      totalAmount: '352.50',
+    });
+
+    const topUp = await feeService.calculateFee({
+      serviceType: 'mobile-topup',
+      amount: '100.00',
+      isAgentAssisted: false,
+    });
+    expect(topUp.feeAmount).toBe('1.50');
+  });
+
+  it('applies a promotion created with a mixed-case service type', async () => {
+    const now = Date.now();
+    await feeService.createPromotion({
+      billerCode: 'ElectroCo',
+      serviceType: 'Electricity',
+      startAt: new Date(now - 60_000).toISOString(),
+      endAt: new Date(now + 60_000).toISOString(),
+    });
+
+    const result = await feeService.calculateFee({
+      serviceType: 'electricity',
+      billerCode: 'electroco',
+      amount: '350.00',
+      isAgentAssisted: false,
+    });
+    expect(result).toMatchObject({ feeAmount: '0.00', promotionApplied: true });
+  });
+
+  it('returns 409 instead of 500 when activating a duplicate active rule', async () => {
+    feeRepo.failUpdateWithUniqueViolation = true;
+    await expect(
+      feeService.updateRule('rule-electricity', { isActive: true }),
+    ).rejects.toMatchObject({ statusCode: 409 });
   });
 
   it('validates DTO inputs cleanly', () => {
