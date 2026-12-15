@@ -2,13 +2,22 @@ import type { AuthenticatedUser } from '../../lib/auth/auth.middleware';
 import { CreatePaymentDTOType } from './payments.dto';
 import { Payment } from './payments.model';
 
+// The Fees module returns the fee and, for an agent-assisted payment,
+// the agent commission (brief section 2.6: 40% of the fee, credited to
+// the agent's wallet when the payment completes, FR-17). A plain string
+// is still accepted as fee-only with no commission, for tests.
+export interface FeeCalculation {
+  feeAmount: string;
+  commissionAmount: string;
+}
+
 // Nada's Fees module calculator is passed in from payments.routes.ts;
 // the default in PaymentsService (fee 0.00) is only for tests that do
 // not inject one.
 export type FeeCalculator = (
   input: CreatePaymentDTOType,
   authUser?: AuthenticatedUser,
-) => string | Promise<string>;
+) => string | FeeCalculation | Promise<string | FeeCalculation>;
 
 export type BillerOutcome = 'completed' | 'failed' | 'unknown';
 

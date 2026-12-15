@@ -44,6 +44,8 @@ export type PaymentResponseDTO = {
   billReference: string;
   amount: string;
   feeAmount: string;
+  agentId: string | null;
+  commissionAmount: string;
   totalAmount: string;
   status: PaymentStatus;
   failureReason: string | null;

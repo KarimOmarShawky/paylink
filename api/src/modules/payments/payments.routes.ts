@@ -29,7 +29,7 @@ const feeCalculator: FeeCalculator = async (input, authUser) => {
     amount: input.amount,
     isAgentAssisted: authUser?.role === 'agent',
   });
-  return result.feeAmount;
+  return { feeAmount: result.feeAmount, commissionAmount: result.commissionAmount };
 };
 
 const paymentsRepository = new PaymentsRepository(database.getPool());
