@@ -15,6 +15,35 @@ services:
       timeout: 3s
       retries: 10
 
+  # Mock billers (brief 2.4 / 3.4): one image, three protocols.
+  # See mocks/README.md for the deterministic failure triggers.
+  electroco-mock:
+    build: ./mocks
+    environment:
+      BILLER: electroco
+      PORT: 4001
+      ELECTROCO_HMAC_SECRET: dev-only-electroco-secret
+    ports:
+      - "4001:4001"
+
+  aquaco-mock:
+    build: ./mocks
+    environment:
+      BILLER: aquaco
+      PORT: 4002
+    ports:
+      - "4002:4002"
+
+  topupnet-mock:
+    build: ./mocks
+    environment:
+      BILLER: topupnet
+      PORT: 4003
+      TOPUPNET_CALLBACK_URL: http://app:3000/billers/topupnet/callback
+      TOPUPNET_CALLBACK_SECRET: dev-only-topupnet-callback-secret
+    ports:
+      - "4003:4003"
+
   app:
     build: ./api
     ports:
@@ -22,9 +51,25 @@ services:
     environment:
       PORT: 3000
       DATABASE_URL: postgresql://paylink:paylink@db:5432/paylink
+      # Biller Integration: adapters talk to the mock billers above.
+      ELECTROCO_BASE_URL: http://electroco-mock:4001
+      ELECTROCO_HMAC_SECRET: dev-only-electroco-secret
+      AQUACO_BASE_URL: http://aquaco-mock:4002/soap
+      TOPUPNET_BASE_URL: http://topupnet-mock:4003
+      TOPUPNET_CALLBACK_URL: http://app:3000/billers/topupnet/callback
+      TOPUPNET_CALLBACK_SECRET: dev-only-topupnet-callback-secret
+      BILLER_TIMEOUT_MS: 10000
     depends_on:
       db:
         condition: service_healthy
+      # Started, not healthy-gated: a biller outage must not stop the
+      # app or payments to the other billers (resilience NFR).
+      electroco-mock:
+        condition: service_started
+      aquaco-mock:
+        condition: service_started
+      topupnet-mock:
+        condition: service_started
 
 volumes:
   pgdata:
