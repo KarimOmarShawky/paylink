@@ -21,6 +21,8 @@ export interface RefundPayment {
   id: string;
   user_id: string;
   wallet_id: string;
+  amount: string;
+  fee_amount: string;
   total_amount: string;
   status: string;
 }

@@ -12,7 +12,7 @@ export class RefundRepository {
 
   async findPayment(paymentId: string, client: PoolClient): Promise<RefundPayment | null> {
     const result = await client.query<RefundPayment>(
-      `SELECT id, user_id, wallet_id, total_amount::text AS total_amount, status
+      `SELECT id, user_id, wallet_id, amount::text AS amount, fee_amount::text AS fee_amount, total_amount::text AS total_amount, status
        FROM payments WHERE id = $1`,
       [paymentId],
     );
@@ -21,7 +21,7 @@ export class RefundRepository {
 
   async findPaymentForUpdate(paymentId: string, client: PoolClient): Promise<RefundPayment | null> {
     const result = await client.query<RefundPayment>(
-      `SELECT id, user_id, wallet_id, total_amount::text AS total_amount, status
+      `SELECT id, user_id, wallet_id, amount::text AS amount, fee_amount::text AS fee_amount, total_amount::text AS total_amount, status
        FROM payments WHERE id = $1 FOR UPDATE`,
       [paymentId],
     );

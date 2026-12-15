@@ -16,7 +16,7 @@ const pendingRequest: RefundRequest = {
   id: 'refund-1',
   payment_id: 'payment-1',
   user_id: customer.id,
-  amount: '102.50',
+  amount: '100.00',
   status: RefundRequestStatus.Pending,
   reason: 'charged twice',
   rejection_reason: null,
@@ -64,12 +64,12 @@ describe('RefundService', () => {
     service = new RefundService(refunds, wallets, ledger, database);
   });
 
-  it('creates a refund request for a completed payment using the full charged total', async () => {
+  it('creates a refund request for a completed payment using the bill amount only, keeping the service fee', async () => {
     refunds.findPaymentForUpdate.mockResolvedValue({
       id: 'payment-1',
       user_id: customer.id,
       wallet_id: 'wallet-1',
-      total_amount: '102.50',
+      amount: '100.00', fee_amount: '2.50', total_amount: '102.50',
       status: 'completed',
     });
     refunds.create.mockResolvedValue(pendingRequest);
@@ -79,7 +79,7 @@ describe('RefundService', () => {
     expect(refunds.create).toHaveBeenCalledWith(client, {
       payment_id: 'payment-1',
       user_id: customer.id,
-      amount: '102.50',
+      amount: '100.00',
       reason: null,
     });
     expect(refunds.insertAudit).toHaveBeenCalledWith(
@@ -96,7 +96,7 @@ describe('RefundService', () => {
       id: 'payment-1',
       user_id: 'another-user',
       wallet_id: 'wallet-1',
-      total_amount: '102.50',
+      amount: '100.00', fee_amount: '2.50', total_amount: '102.50',
       status: 'completed',
     });
 
@@ -111,7 +111,7 @@ describe('RefundService', () => {
       id: 'payment-1',
       user_id: customer.id,
       wallet_id: 'wallet-1',
-      total_amount: '102.50',
+      amount: '100.00', fee_amount: '2.50', total_amount: '102.50',
       status: 'unknown',
     });
 
@@ -126,7 +126,7 @@ describe('RefundService', () => {
       id: 'payment-1',
       user_id: customer.id,
       wallet_id: 'wallet-1',
-      total_amount: '102.50',
+      amount: '100.00', fee_amount: '2.50', total_amount: '102.50',
       status: 'completed',
     });
     refunds.create.mockRejectedValue(Object.assign(new Error('duplicate'), { code: '23505' }));
@@ -137,7 +137,7 @@ describe('RefundService', () => {
   });
 
   it('credits the wallet through the refund ledger entry when support approves', async () => {
-    refunds.findPaymentForUpdate.mockResolvedValue({ id: 'payment-1', user_id: customer.id, wallet_id: 'wallet-1', total_amount: '102.50', status: 'completed' });
+    refunds.findPaymentForUpdate.mockResolvedValue({ id: 'payment-1', user_id: customer.id, wallet_id: 'wallet-1', amount: '100.00', fee_amount: '2.50', total_amount: '102.50', status: 'completed' });
     refunds.findByIdForUpdate.mockResolvedValue(pendingRequest);
     wallets.findByUserIdForUpdate.mockResolvedValue({
       id: 'wallet-1',
@@ -158,7 +158,7 @@ describe('RefundService', () => {
       wallet_id: 'wallet-1',
       type: LedgerEntryType.Refund,
       bucket: BalanceBucket.Available,
-      amount: '102.50',
+      amount: '100.00',
       reference: 'refund:refund-1',
     });
     expect(refunds.markPaymentRefunded).toHaveBeenCalled();
@@ -179,7 +179,7 @@ describe('RefundService', () => {
   });
 
   it('rejects a refund request without creating a ledger entry', async () => {
-    refunds.findPaymentForUpdate.mockResolvedValue({ id: 'payment-1', user_id: customer.id, wallet_id: 'wallet-1', total_amount: '102.50', status: 'completed' });
+    refunds.findPaymentForUpdate.mockResolvedValue({ id: 'payment-1', user_id: customer.id, wallet_id: 'wallet-1', amount: '100.00', fee_amount: '2.50', total_amount: '102.50', status: 'completed' });
     refunds.findByIdForUpdate.mockResolvedValue(pendingRequest);
     refunds.updateReview.mockResolvedValue({
       ...pendingRequest,
@@ -212,7 +212,7 @@ describe('RefundService', () => {
   });
 
   it('does not process a request that has already been reviewed', async () => {
-    refunds.findPaymentForUpdate.mockResolvedValue({ id: 'payment-1', user_id: customer.id, wallet_id: 'wallet-1', total_amount: '102.50', status: 'refunded' });
+    refunds.findPaymentForUpdate.mockResolvedValue({ id: 'payment-1', user_id: customer.id, wallet_id: 'wallet-1', amount: '100.00', fee_amount: '2.50', total_amount: '102.50', status: 'refunded' });
     refunds.findByIdForUpdate.mockResolvedValue({
       ...pendingRequest,
       status: RefundRequestStatus.Approved,
@@ -230,7 +230,7 @@ describe('RefundService', () => {
   });
 
   it('refuses to credit a wallet that is not the payment wallet', async () => {
-    refunds.findPaymentForUpdate.mockResolvedValue({ id: 'payment-1', user_id: customer.id, wallet_id: 'other-wallet', total_amount: '102.50', status: 'completed' });
+    refunds.findPaymentForUpdate.mockResolvedValue({ id: 'payment-1', user_id: customer.id, wallet_id: 'other-wallet', amount: '100.00', fee_amount: '2.50', total_amount: '102.50', status: 'completed' });
     refunds.findByIdForUpdate.mockResolvedValue(pendingRequest);
     await expect(service.reviewRequest(support, pendingRequest.id, { status: 'approved' })).rejects.toMatchObject({ statusCode: 409 });
     expect(ledger.insertEntry).not.toHaveBeenCalled();

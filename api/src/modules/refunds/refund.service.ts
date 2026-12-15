@@ -39,20 +39,17 @@ export class RefundService {
         throw new AppError('Only completed payments can be refunded', 409);
       }
       try {
-        // UNDECIDED, flagged for the team (do not silently decide here):
-        // the brief never says whether an FR-27 refund returns the
-        // service fee. Section 2.3 defines a refund as returning held or
-        // charged money after a failed/cancelled payment, and FR-27 says
-        // only "refund of a completed payment; support approves it" —
-        // neither states fee-included or bill-amount-only. Until the
-        // team decides, the amount stays the full charged total
-        // (total_amount, fee included) exactly as PR #33 had it; if the
-        // decision is bill-amount-only, this amount and the refund
-        // service tests are the one place to change.
+        // Team decision (Karim, 2026-12-15): an FR-27 refund returns
+        // the bill amount only; PayLink keeps the service fee, because
+        // the refund is requested for a completed payment and the
+        // service was already provided. Example: bill 100.00 + fee
+        // 2.50 charged 102.50; approved refund credits 100.00 and the
+        // 2.50 fee ledger entry stays. Failed/unknown payments are
+        // different: their hold (fee included) is released in full.
         const request = await this.refundRepository.create(client, {
           payment_id: payment.id,
           user_id: payment.user_id,
-          amount: payment.total_amount,
+          amount: payment.amount,
           reason,
         });
         await this.refundRepository.insertAudit(client, {
