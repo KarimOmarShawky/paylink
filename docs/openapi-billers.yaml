@@ -1,0 +1,408 @@
+openapi: 3.0.3
+info:
+  title: PayLink - Biller Catalog, Inquiry & Callback API
+  version: 1.0.0
+  description: Endpoints for browsing active billers, inquiring bills (FR-8), receiving TopUpNet callbacks (FR-14), and managing catalog resources (Admin).
+
+servers:
+  - url: http://localhost:3000/api
+    description: Local API server
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+    CreateBillerRequest:
+      type: object
+      required: [code, name, protocol]
+      properties:
+        code:
+          type: string
+          example: ELECTROCO
+        name:
+          type: string
+          example: ElectroCo Egypt
+        protocol:
+          type: string
+          enum: [REST_JSON, SOAP_XML, ASYNC_REST]
+        timeout_seconds:
+          type: integer
+          default: 10
+          example: 10
+    UpdateBillerRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        protocol:
+          type: string
+          enum: [REST_JSON, SOAP_XML, ASYNC_REST]
+        status:
+          type: string
+          enum: [ACTIVE, INACTIVE]
+        timeout_seconds:
+          type: integer
+    CreateServiceRequest:
+      type: object
+      required: [biller_id, service_type, name, min_amount, max_amount]
+      properties:
+        biller_id:
+          type: string
+          format: uuid
+        service_type:
+          type: string
+          example: electricity
+        name:
+          type: string
+          example: Monthly Electricity Bill
+        min_amount:
+          type: string
+          example: "5.00"
+        max_amount:
+          type: string
+          example: "10000.00"
+    UpdateServiceRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        min_amount:
+          type: string
+        max_amount:
+          type: string
+        is_active:
+          type: boolean
+    CreateInputFieldRequest:
+      type: object
+      required: [service_id, field_name, label, is_required]
+      properties:
+        service_id:
+          type: string
+          format: uuid
+        field_name:
+          type: string
+          example: meter_number
+        label:
+          type: string
+          example: Meter Number
+        validation_regex:
+          type: string
+          nullable: true
+          example: "^[0-9]{8,15}$"
+        is_required:
+          type: boolean
+          default: true
+    UpdateInputFieldRequest:
+      type: object
+      properties:
+        field_name:
+          type: string
+        label:
+          type: string
+        validation_regex:
+          type: string
+          nullable: true
+        is_required:
+          type: boolean
+    BillInquiryRequest:
+      type: object
+      required: [billerCode, serviceType, accountReference]
+      properties:
+        billerCode:
+          type: string
+          maxLength: 50
+          example: ELECTROCO
+        serviceType:
+          type: string
+          maxLength: 50
+          example: electricity
+        accountReference:
+          type: string
+          maxLength: 100
+          example: "123456789"
+        amount:
+          type: string
+          description: Optional; used for mobile top-up amount
+          example: "50.00"
+        inputs:
+          type: object
+          additionalProperties:
+            type: string
+            maxLength: 200
+    TopUpNetCallbackRequest:
+      type: object
+      required: [status]
+      description: Accepts snake_case or camelCase fields; requires callback_id/callbackId and transaction_id/transactionId/payment_reference/reference.
+      properties:
+        callback_id:
+          type: string
+          example: cb-tx-1001
+        callbackId:
+          type: string
+        transaction_id:
+          type: string
+          example: pay_1001
+        transactionId:
+          type: string
+        payment_reference:
+          type: string
+        reference:
+          type: string
+        provider_reference:
+          type: string
+          example: TOPUP-PAY-pay_1001
+        status:
+          type: string
+          enum: [success, failed, completed, rejected]
+        error_code:
+          type: string
+        message:
+          type: string
+
+paths:
+  /billers/catalog:
+    get:
+      summary: Get active billers and services catalog
+      tags: [Billers - Customer]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Active billers and their active services
+        "401":
+          description: Unauthorized
+
+  /billers/inquiry:
+    post:
+      summary: Inquire bill amount, fee, and total before payment (FR-8)
+      tags: [Billers - Customer]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BillInquiryRequest"
+      responses:
+        "200":
+          description: Bill inquiry quote (bill amount, service fee, total)
+        "400":
+          description: Validation error
+        "401":
+          description: Unauthorized
+
+  /billers/topupnet/callback:
+    post:
+      summary: Receive asynchronous payment callback from TopUpNet (FR-14)
+      tags: [Billers - Callbacks]
+      parameters:
+        - in: header
+          name: x-callback-secret
+          required: false
+          schema:
+            type: string
+          description: Shared secret when TOPUPNET_CALLBACK_SECRET is configured
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TopUpNetCallbackRequest"
+      responses:
+        "200":
+          description: Callback processed or idempotently ignored
+        "400":
+          description: Invalid payload
+        "401":
+          description: Invalid or missing callback secret
+
+  /billers:
+    post:
+      summary: Create a new biller (Admin)
+      tags: [Billers - Admin]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBillerRequest"
+      responses:
+        "201":
+          description: Biller created
+        "400":
+          description: Validation error
+        "401":
+          description: Unauthorized
+        "403":
+          description: Forbidden (admin only)
+    get:
+      summary: List all billers (Admin)
+      tags: [Billers - Admin]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: List of billers
+        "401":
+          description: Unauthorized
+        "403":
+          description: Forbidden
+
+  /billers/{id}:
+    get:
+      summary: Get biller details by ID (Admin)
+      tags: [Billers - Admin]
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Biller details
+        "404":
+          description: Not found
+    patch:
+      summary: Update biller details (Admin)
+      tags: [Billers - Admin]
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateBillerRequest"
+      responses:
+        "200":
+          description: Biller updated
+
+  /billers/services:
+    post:
+      summary: Create a service under a biller (Admin)
+      tags: [Biller Services - Admin]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateServiceRequest"
+      responses:
+        "201":
+          description: Service created
+
+  /billers/{billerId}/services:
+    get:
+      summary: List services for a biller (Admin)
+      tags: [Biller Services - Admin]
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: billerId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Services list
+
+  /billers/services/{id}:
+    patch:
+      summary: Update a service (Admin)
+      tags: [Biller Services - Admin]
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateServiceRequest"
+      responses:
+        "200":
+          description: Service updated
+
+  /billers/input-fields:
+    post:
+      summary: Create an input field definition for a service (Admin)
+      tags: [Biller Input Fields - Admin]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateInputFieldRequest"
+      responses:
+        "201":
+          description: Input field created
+
+  /billers/services/{serviceId}/input-fields:
+    get:
+      summary: List input fields for a service (Admin)
+      tags: [Biller Input Fields - Admin]
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: serviceId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Input fields list
+
+  /billers/input-fields/{id}:
+    patch:
+      summary: Update an input field definition (Admin)
+      tags: [Biller Input Fields - Admin]
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateInputFieldRequest"
+      responses:
+        "200":
+          description: Input field updated

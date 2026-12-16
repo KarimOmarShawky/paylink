@@ -207,4 +207,11 @@ describe('TopUpNet adapter (async REST)', () => {
       adapter.inquire({ accountReference: '0100', serviceType: 'topup', clientReference: 'c' }),
     ).rejects.toThrow('Malformed TopUpNet inquiry response');
   });
+  it('rejects requests with an invalid or missing signature (401)', async () => {
+    fetchMock.mockResolvedValueOnce(
+      json({ status: 'failed', error_code: 'BAD_SIGNATURE', message: 'Invalid x-signature' }, 401),
+    );
+    await expect(adapter.pay(payReq)).rejects.toMatchObject({ providerCode: 'HTTP_401' });
+  });
 });
+
