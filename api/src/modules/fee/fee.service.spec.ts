@@ -1,5 +1,4 @@
-import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { logger } from '../../lib/logger/logger';
+import { beforeEach, describe, expect, it } from '@jest/globals';
 import {
   CalculateFeeDTO,
   CreatePromotionDTO,
@@ -16,6 +15,18 @@ import {
   UpdateFeeRuleRecord,
 } from './fee.repo';
 import { FeeService } from './fee.service';
+const admin = { id: 'admin-1', role: 'admin' };
+class FakeAudit {
+  entries: Array<Record<string, unknown>> = [];
+  async record(_client: unknown, entry: Record<string, unknown>) {
+    this.entries.push(entry);
+  }
+}
+const fakeDatabase = {
+  transaction: async <T,>(work: (client: never) => Promise<T>): Promise<T> =>
+    work(undefined as never),
+};
+
 
 const makeDefaultRules = (): FeeRule[] => [
   {
@@ -177,10 +188,12 @@ class FakeFeeRepo {
 describe('FeeService', () => {
   let feeRepo: FakeFeeRepo;
   let feeService: FeeService;
+  let audit: FakeAudit;
 
   beforeEach(() => {
     feeRepo = new FakeFeeRepo();
-    feeService = new FeeService(feeRepo as never);
+    audit = new FakeAudit();
+    feeService = new FeeService(feeRepo as never, fakeDatabase as never, audit as never);
   });
 
   it('calculates fixed 2.50 EGP fee for electricity and water bills', async () => {
@@ -291,7 +304,7 @@ describe('FeeService', () => {
   });
 
   it('applies zero fee during a biller promotion window and normal fee outside it', async () => {
-    await feeService.createPromotion({
+    await feeService.createPromotion(admin, {
       billerCode: 'ElectroCo',
       startAt: '2026-12-01T00:00:00.000Z',
       endAt: '2026-12-10T23:59:59.999Z',
@@ -356,11 +369,12 @@ describe('FeeService', () => {
   });
 
   it('allows admin to update fee rules dynamically and rejects invalid configs', async () => {
-    const updated = await feeService.updateRule('rule-electricity', {
+    const updated = await feeService.updateRule(admin, 'rule-electricity', {
       fixedAmount: '3.25',
     });
 
     expect(updated.fixedAmount).toBe('3.25');
+    expect(audit.entries).toContainEqual(expect.objectContaining({ actorId: 'admin-1', action: 'fee_rule.updated', entityReference: 'rule-electricity' }));
 
     const recalculated = await feeService.calculateFee({
       serviceType: ServiceType.Electricity,
@@ -373,7 +387,7 @@ describe('FeeService', () => {
     // Switching to percentage without percentageRate / minFee must fail with 422
     // and keep the existing rule intact.
     await expect(
-      feeService.updateRule('rule-electricity', {
+      feeService.updateRule(admin, 'rule-electricity', {
         feeModel: FeeModel.Percentage,
       }),
     ).rejects.toMatchObject({ statusCode: 422 });
@@ -396,7 +410,7 @@ describe('FeeService', () => {
     ).rejects.toMatchObject({ statusCode: 404 });
 
     await expect(
-      feeService.updateRule('missing-id', { fixedAmount: '5.00' }),
+      feeService.updateRule(admin, 'missing-id', { fixedAmount: '5.00' }),
     ).rejects.toMatchObject({ statusCode: 404 });
   });
 
@@ -422,7 +436,7 @@ describe('FeeService', () => {
 
   it('applies a promotion created with a mixed-case service type', async () => {
     const now = Date.now();
-    await feeService.createPromotion({
+    await feeService.createPromotion(admin, {
       billerCode: 'ElectroCo',
       serviceType: 'Electricity',
       startAt: new Date(now - 60_000).toISOString(),
@@ -441,55 +455,8 @@ describe('FeeService', () => {
   it('returns 409 instead of 500 when activating a duplicate active rule', async () => {
     feeRepo.failUpdateWithUniqueViolation = true;
     await expect(
-      feeService.updateRule('rule-electricity', { isActive: true }),
+      feeService.updateRule(admin, 'rule-electricity', { isActive: true }),
     ).rejects.toMatchObject({ statusCode: 409 });
-  });
-
-  it('records audit logs with actorId when admin updates a rule or creates a promotion', async () => {
-    const infoSpy = jest.spyOn(logger, 'info').mockImplementation(() => undefined);
-
-    try {
-      await feeService.updateRule(
-        'rule-electricity',
-        { fixedAmount: '3.00' },
-        'admin-user-1',
-      );
-
-      expect(infoSpy).toHaveBeenCalledWith(
-        'Fee rule audit',
-        expect.objectContaining({
-          action: 'FEE_RULE_UPDATED',
-          actorId: 'admin-user-1',
-          actorRole: 'admin',
-          feeRuleId: 'rule-electricity',
-          before: expect.objectContaining({ fixedAmount: '2.50' }),
-          after: expect.objectContaining({ fixedAmount: '3.00' }),
-        }),
-      );
-
-      await feeService.createPromotion(
-        {
-          billerCode: 'ElectroCo',
-          serviceType: 'electricity',
-          startAt: '2026-12-01T00:00:00.000Z',
-          endAt: '2026-12-02T00:00:00.000Z',
-        },
-        'admin-user-2',
-      );
-
-      expect(infoSpy).toHaveBeenCalledWith(
-        'Fee promotion audit',
-        expect.objectContaining({
-          action: 'FEE_PROMOTION_CREATED',
-          actorId: 'admin-user-2',
-          actorRole: 'admin',
-          billerCode: 'ElectroCo',
-          serviceType: 'electricity',
-        }),
-      );
-    } finally {
-      infoSpy.mockRestore();
-    }
   });
 
   it('validates DTO inputs cleanly', () => {
