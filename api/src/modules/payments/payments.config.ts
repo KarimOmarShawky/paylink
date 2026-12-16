@@ -24,6 +24,11 @@ export interface PaymentConfig {
   statusRetryAttempts: number;
   statusRetryDelayMs: number;
   statusRetryableErrorCodes: string[];
+  // FR-19 velocity rule: more than velocityMaxPayments payments in
+  // velocityWindowSeconds blocks the account for velocityBlockMinutes.
+  velocityMaxPayments: number;
+  velocityWindowSeconds: number;
+  velocityBlockMinutes: number;
 }
 
 function moneyValue(
@@ -114,6 +119,21 @@ export function loadPaymentConfig(
       .split(',')
       .map((code) => code.trim())
       .filter(Boolean),
+    velocityMaxPayments: positiveIntValue(
+      source,
+      'PAYMENT_VELOCITY_MAX_PAYMENTS',
+      5,
+    ),
+    velocityWindowSeconds: positiveIntValue(
+      source,
+      'PAYMENT_VELOCITY_WINDOW_SECONDS',
+      60,
+    ),
+    velocityBlockMinutes: positiveIntValue(
+      source,
+      'PAYMENT_VELOCITY_BLOCK_MINUTES',
+      10,
+    ),
     recoverySchedulerEnabled:
       source.PAYMENT_RECOVERY_SCHEDULER?.trim().toLowerCase() !== 'false' &&
       source.NODE_ENV !== 'test',

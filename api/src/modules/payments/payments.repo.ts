@@ -320,6 +320,53 @@ export class PaymentsRepository {
     return result.rows[0] ?? null;
   }
 
+  // FR-19 velocity: payments this account started inside the
+  // window, excluding the payment being created and rejected
+  // attempts (which never took money, so they must not extend a
+  // block). Runs on the transaction client under the wallet/user
+  // row locks, so concurrent payments are counted one by one.
+  async countRecentPayments(
+    client: PoolClient,
+    userId: string,
+    excludePaymentId: string,
+    since: Date,
+  ): Promise<number> {
+    const result = await client.query<{ count: string }>(
+      `
+        SELECT COUNT(*)::text AS count
+        FROM payments
+        WHERE user_id = $1
+          AND id <> $2
+          AND status <> 'rejected'
+          AND created_at >= $3
+      `,
+      [userId, excludePaymentId, since],
+    );
+    return Number(result.rows[0]?.count ?? '0');
+  }
+
+  // FR-19: block the account until the velocity block expires. The
+  // existing blocked-account check in the payment flow rejects new
+  // payments while blocked_until is in the future.
+  async blockUserForVelocity(
+    client: PoolClient,
+    userId: string,
+    blockedUntil: Date,
+    reason: string,
+  ): Promise<void> {
+    await client.query(
+      `
+        UPDATE users
+        SET status = 'blocked',
+            blocked_until = $2,
+            block_reason = $3,
+            updated_at = NOW()
+        WHERE id = $1
+      `,
+      [userId, blockedUntil, reason],
+    );
+  }
+
   // FR-18 daily total: bill amounts only (not fees), Egypt calendar day,
   // ignoring payments that never took money.
   async sumToday(

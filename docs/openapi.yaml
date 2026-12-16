@@ -1,0 +1,963 @@
+openapi: 3.0.3
+info:
+  title: PayLink API
+  version: 0.1.0
+  description: |
+    Bill-payment and wallet backend (Express/TypeScript).
+
+    This file documents the endpoints on `main` (including biller
+    catalog/inquiry/callback and notifications) plus the refunds,
+    audit and reconciliation endpoints added by the combined
+    FR-19/FR-25/FR-26/FR-27 PR. The brief requires at least 20 REST
+    endpoints documented with OpenAPI; it does not require a Swagger
+    UI, and none is added.
+
+    Money is always an exact decimal string in EGP, never a JSON
+    number. Errors share one shape: `{ "message": "..." }` with the
+    HTTP status carrying the meaning (400/401/403/404/409/422).
+servers:
+  - url: http://localhost:3000
+security:
+  - bearerAuth: []
+paths:
+  /:
+    get:
+      summary: Service name
+      security: []
+      responses:
+        '200': { description: Plain text "PayLink API" }
+  /health:
+    get:
+      summary: Health check
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+  /users/register:
+    post:
+      summary: Register a customer (basic verification level, FR-1)
+      security: []
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/User' }
+        '422': { $ref: '#/components/responses/Error' }
+  /users/login:
+    post:
+      summary: Log in and receive a bearer token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+      responses:
+        '200':
+          description: Token and user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  user: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Error' }
+  /users/{id}:
+    get:
+      summary: Get a user (support/admin, FR-20)
+      parameters: [{ $ref: '#/components/parameters/UserId' }]
+      responses:
+        '200': { $ref: '#/components/responses/User' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /users/{id}/upgrade:
+    post:
+      summary: Upgrade to verified, raising limits (support/admin, FR-2)
+      parameters: [{ $ref: '#/components/parameters/UserId' }]
+      responses:
+        '200': { $ref: '#/components/responses/User' }
+        '403': { $ref: '#/components/responses/Error' }
+  /users/{id}/block:
+    post:
+      summary: Block an account (support/admin, FR-21)
+      parameters: [{ $ref: '#/components/parameters/UserId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string }
+                blockedUntil: { type: string, format: date-time }
+      responses:
+        '200': { $ref: '#/components/responses/User' }
+        '403': { $ref: '#/components/responses/Error' }
+  /users/{id}/unblock:
+    post:
+      summary: Unblock an account (support/admin, FR-21)
+      parameters: [{ $ref: '#/components/parameters/UserId' }]
+      responses:
+        '200': { $ref: '#/components/responses/User' }
+        '403': { $ref: '#/components/responses/Error' }
+  /wallets/{userId}/topup:
+    post:
+      summary: Top up own wallet (FR-4, audited FR-25)
+      parameters:
+        - { $ref: '#/components/parameters/UserIdPath' }
+        - { $ref: '#/components/parameters/IdempotencyKeyRequired' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, method]
+              properties:
+                amount: { $ref: '#/components/schemas/Money' }
+                method: { type: string, example: card }
+      responses:
+        '200':
+          description: New balance
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  walletId: { type: string, format: uuid }
+                  userId: { type: string, format: uuid }
+                  amount: { $ref: '#/components/schemas/Money' }
+                  method: { type: string }
+                  balance: { $ref: '#/components/schemas/Balance' }
+        '403': { $ref: '#/components/responses/Error' }
+  /wallets/{userId}/balance:
+    get:
+      summary: Available and held balance (FR-3)
+      parameters: [{ $ref: '#/components/parameters/UserIdPath' }]
+      responses:
+        '200':
+          description: Balance
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  walletId: { type: string, format: uuid }
+                  userId: { type: string, format: uuid }
+                  balance: { $ref: '#/components/schemas/Balance' }
+  /wallets/{userId}/history:
+    get:
+      summary: Ledger history (FR-3, FR-5)
+      parameters:
+        - { $ref: '#/components/parameters/UserIdPath' }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: Ledger entries, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: string, format: uuid }
+                    walletId: { type: string, format: uuid }
+                    type:
+                      type: string
+                      enum: [topup, hold, charge, release, refund, fee, commission]
+                    bucket: { type: string, enum: [available, held] }
+                    amount: { type: string, example: '-352.50' }
+                    reference: { type: string, nullable: true }
+                    createdAt: { type: string, format: date-time }
+  /fees/calculate:
+    post:
+      summary: Calculate fee, total and commission (FR-8, FR-16)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serviceType, amount]
+              properties:
+                serviceType: { type: string, example: electricity }
+                billerCode: { type: string, example: electroco }
+                amount: { $ref: '#/components/schemas/Money' }
+                isAgentAssisted: { type: boolean, default: false }
+                at: { type: string, format: date-time }
+      responses:
+        '200':
+          description: Fee breakdown
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FeeCalculation' }
+  /fees/rules:
+    get:
+      summary: List fee rules (FR-16)
+      responses:
+        '200':
+          description: Fee rules
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/FeeRule' }
+  /fees/rules/{id}:
+    patch:
+      summary: Edit a fee rule without redeploying (admin, FR-24)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: At least one field; see FeeRule fields.
+              properties:
+                fixedAmount: { type: string, nullable: true }
+                percentageRate: { type: string, nullable: true }
+                minFee: { type: string, nullable: true }
+                tierThreshold: { type: string, nullable: true }
+                lowerTierFee: { type: string, nullable: true }
+                upperTierFee: { type: string, nullable: true }
+                commissionRate: { type: string }
+                isActive: { type: boolean }
+      responses:
+        '200':
+          description: Updated rule
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FeeRule' }
+        '403': { $ref: '#/components/responses/Error' }
+  /fees/promotions:
+    get:
+      summary: List fee promotions (FR-16)
+      responses:
+        '200':
+          description: Promotions
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/FeePromotion' }
+    post:
+      summary: Create a zero-fee promotion period (admin, FR-16)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [billerCode, startAt, endAt]
+              properties:
+                billerCode: { type: string }
+                serviceType: { type: string }
+                startAt: { type: string, format: date-time }
+                endAt: { type: string, format: date-time }
+      responses:
+        '201':
+          description: Created promotion
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FeePromotion' }
+        '403': { $ref: '#/components/responses/Error' }
+  /payments:
+    post:
+      summary: |
+        Pay a bill from the wallet (FR-9). Checks limits, blocked
+        account and FR-19 velocity, holds funds, calls the biller,
+        then charges, releases/refunds, or leaves the payment
+        Unknown with money held (FR-11 to FR-13, FR-18).
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyRequired' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [billerCode, serviceCode, billReference, amount]
+              properties:
+                billerCode: { type: string, example: electroco }
+                serviceCode: { type: string, example: electricity }
+                billReference: { type: string, example: 'meter-123' }
+                amount: { $ref: '#/components/schemas/Money' }
+      responses:
+        '201':
+          description: |
+            Payment in its resulting state. A rejected payment
+            (limit, blocked, velocity, insufficient funds) is also
+            201 with status `rejected` and `failureReason` set; a
+            repeated Idempotency-Key returns the original payment.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+        '400': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /payments/{reference}:
+    get:
+      summary: Payment and full state history (owner or staff, FR-20)
+      parameters:
+        - name: reference
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Payment with history
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/Payment' }
+                  - type: object
+                    properties:
+                      history:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            fromStatus: { type: string, nullable: true }
+                            toStatus: { type: string }
+                            reason: { type: string, nullable: true }
+                            createdAt: { type: string, format: date-time }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /payments/{reference}/resolve:
+    post:
+      summary: Resolve an Unknown payment by hand (support/admin)
+      parameters:
+        - name: reference
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [outcome]
+              properties:
+                outcome: { type: string, enum: [completed, failed] }
+      responses:
+        '200':
+          description: Settled payment (repeat calls move no money)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /audit-logs:
+    get:
+      summary: Audit log of money movements and admin actions (support/admin, FR-25)
+      parameters:
+        - name: entityReference
+          in: query
+          schema: { type: string }
+          description: e.g. a payment reference
+        - name: action
+          in: query
+          schema:
+            type: string
+            enum:
+              - payment.held
+              - payment.charged
+              - payment.released_refunded
+              - payment.unknown
+              - payment.rejected
+              - payment.resolved
+              - wallet.topup
+              - account.velocity_blocked
+              - reconciliation.report_created
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: Audit entries, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AuditEntry' }
+        '403': { $ref: '#/components/responses/Error' }
+  /reconciliation/reports:
+    post:
+      summary: |
+        Compare a settlement file with PayLink records and store a
+        difference report (support/admin, FR-26). Flags only: no
+        payment is completed, failed or refunded by this call.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [settlementDate, entries]
+              properties:
+                billerCode: { type: string, example: electroco }
+                settlementDate: { type: string, format: date }
+                entries:
+                  type: array
+                  maxItems: 10000
+                  items:
+                    type: object
+                    required: [reference, amount, status]
+                    properties:
+                      reference: { type: string }
+                      amount:
+                        description: Bill amount, without PayLink fee
+                        allOf: [{ $ref: '#/components/schemas/Money' }]
+                      status: { type: string, enum: [paid, failed] }
+      responses:
+        '201':
+          description: Report with flagged differences
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReconciliationReport' }
+        '403': { $ref: '#/components/responses/Error' }
+    get:
+      summary: List reconciliation reports (support/admin, FR-26)
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Reports, newest first (differences omitted)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ReconciliationReport' }
+        '403': { $ref: '#/components/responses/Error' }
+  /reconciliation/reports/{id}:
+    get:
+      summary: One reconciliation report with differences (support/admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Report
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReconciliationReport' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /billers/catalog:
+    get:
+      summary: Active billers and services (authenticated, FR-7)
+      responses:
+        '200': { description: Active catalog }
+        '401': { $ref: '#/components/responses/Error' }
+  /billers/inquiry:
+    post:
+      summary: Bill inquiry - amount + fee + total before paying (FR-8)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { description: Inquiry result with fee and total }
+        '401': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /billers/topupnet/callback:
+    post:
+      summary: TopUpNet asynchronous callback (FR-14, shared-secret authenticated, duplicates ignored)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { description: Callback accepted or duplicate ignored }
+        '401': { $ref: '#/components/responses/Error' }
+  /billers:
+    post:
+      summary: Create biller (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { description: Biller created }
+        '403': { $ref: '#/components/responses/Error' }
+    get:
+      summary: List all billers (admin)
+      responses:
+        '200': { description: Billers }
+        '403': { $ref: '#/components/responses/Error' }
+  /billers/{id}:
+    get:
+      summary: One biller (admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Biller }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    patch:
+      summary: Update biller (admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { description: Biller updated }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /billers/services:
+    post:
+      summary: Create biller service (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { description: Service created }
+        '403': { $ref: '#/components/responses/Error' }
+  /billers/{billerId}/services:
+    get:
+      summary: Services of one biller (admin)
+      parameters:
+        - name: billerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Services }
+        '403': { $ref: '#/components/responses/Error' }
+  /billers/services/{id}:
+    patch:
+      summary: Update biller service (admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { description: Service updated }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /billers/input-fields:
+    post:
+      summary: Create service input field (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '201': { description: Input field created }
+        '403': { $ref: '#/components/responses/Error' }
+  /billers/services/{serviceId}/input-fields:
+    get:
+      summary: Input fields of one service (admin)
+      parameters:
+        - name: serviceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Input fields }
+        '403': { $ref: '#/components/responses/Error' }
+  /billers/input-fields/{id}:
+    patch:
+      summary: Update service input field (admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { description: Input field updated }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /notifications/send:
+    post:
+      summary: Send a notification (support/admin, FR-22)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { description: Notification sent or queued for retry }
+        '403': { $ref: '#/components/responses/Error' }
+  /notifications/payment:
+    post:
+      summary: Notify a payment result (support/admin, FR-22)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { description: Payment notification dispatched }
+        '403': { $ref: '#/components/responses/Error' }
+  /notifications/{id}/retry:
+    post:
+      summary: Retry one notification (support/admin, FR-23)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Retry attempted }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /notifications/undelivered:
+    get:
+      summary: Undelivered notifications (support/admin, FR-23)
+      responses:
+        '200': { description: Undelivered notifications }
+        '403': { $ref: '#/components/responses/Error' }
+  /notifications/user/{userId}:
+    get:
+      summary: Notifications of one user
+      parameters:
+        - { $ref: '#/components/parameters/UserIdPath' }
+      responses:
+        '200': { description: Notifications }
+        '401': { $ref: '#/components/responses/Error' }
+  /notifications/{id}:
+    get:
+      summary: One notification
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Notification }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /refunds:
+    post:
+      summary: |
+        Request a refund of a completed payment (FR-27). The refund
+        amount is the bill amount only; PayLink keeps the service fee.
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKeyRequired' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paymentId]
+              properties:
+                paymentId: { type: string, format: uuid }
+                reason: { type: string, maxLength: 1000 }
+      responses:
+        '201':
+          description: Refund request created (pending review)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefundRequest' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+    get:
+      summary: List refund requests (own for customers, all for support/admin)
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: status
+          in: query
+          schema: { type: string, enum: [pending, approved, rejected] }
+      responses:
+        '200':
+          description: Refund requests
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/RefundRequest' }
+        '401': { $ref: '#/components/responses/Error' }
+  /refunds/{id}/review:
+    patch:
+      summary: |
+        Approve or reject a refund request (support/admin, no
+        self-review, FR-27). Approval credits the bill amount to the
+        wallet and moves the payment completed -> refunded.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: '#/components/parameters/IdempotencyKeyRequired' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [status]
+                  properties:
+                    status: { type: string, enum: [approved] }
+                - type: object
+                  required: [status, rejectionReason]
+                  properties:
+                    status: { type: string, enum: [rejected] }
+                    rejectionReason: { type: string, maxLength: 1000 }
+      responses:
+        '200':
+          description: Reviewed refund request
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefundRequest' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    IdempotencyKeyRequired:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Same key + same body returns the original result (FR-10)
+      schema: { type: string, maxLength: 128 }
+    IdempotencyKeyOptional:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, maxLength: 128 }
+    UserId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    UserIdPath:
+      name: userId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              message: { type: string }
+    User:
+      description: User
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/User' }
+  schemas:
+    Money:
+      type: string
+      pattern: '^(0|[1-9][0-9]{0,16})(\.[0-9]{1,2})?$'
+      example: '350.00'
+      description: Exact decimal EGP amount as a string
+    Balance:
+      type: object
+      properties:
+        available: { $ref: '#/components/schemas/Money' }
+        held: { $ref: '#/components/schemas/Money' }
+    RegisterRequest:
+      type: object
+      required: [nationalId, fullName, phoneNumber, email, password]
+      properties:
+        nationalId: { type: string }
+        fullName: { type: string }
+        phoneNumber: { type: string }
+        email: { type: string, format: email }
+        password: { type: string, format: password, minLength: 8 }
+        role: { type: string, enum: [customer], default: customer }
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        nationalId: { type: string }
+        fullName: { type: string }
+        phoneNumber: { type: string }
+        email: { type: string, format: email }
+        role: { type: string, enum: [customer, agent, support, admin] }
+        verificationLevel: { type: string, enum: [basic, verified] }
+        status: { type: string, enum: [active, blocked] }
+        blockedUntil: { type: string, format: date-time, nullable: true }
+        blockReason: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    Payment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        reference: { type: string, example: pay_00000000-0000-4000-8000-000000000000 }
+        userId: { type: string, format: uuid }
+        walletId: { type: string, format: uuid }
+        billerCode: { type: string }
+        serviceCode: { type: string }
+        billReference: { type: string }
+        amount: { $ref: '#/components/schemas/Money' }
+        feeAmount: { $ref: '#/components/schemas/Money' }
+        totalAmount: { $ref: '#/components/schemas/Money' }
+        status:
+          type: string
+          enum: [initiated, funds_held, sent_to_biller, completed, failed, unknown, refunded, rejected]
+        failureReason: { type: string, nullable: true }
+        balance: { $ref: '#/components/schemas/Balance' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    FeeCalculation:
+      type: object
+      properties:
+        serviceType: { type: string }
+        billerCode: { type: string, nullable: true }
+        billAmount: { $ref: '#/components/schemas/Money' }
+        feeAmount: { $ref: '#/components/schemas/Money' }
+        totalAmount: { $ref: '#/components/schemas/Money' }
+        commissionAmount: { $ref: '#/components/schemas/Money' }
+        promotionApplied: { type: boolean }
+        feeModel: { type: string }
+    FeeRule:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        serviceType: { type: string }
+        billerCode: { type: string, nullable: true }
+        feeModel: { type: string }
+        fixedAmount: { type: string, nullable: true }
+        percentageRate: { type: string, nullable: true }
+        minFee: { type: string, nullable: true }
+        tierThreshold: { type: string, nullable: true }
+        lowerTierFee: { type: string, nullable: true }
+        upperTierFee: { type: string, nullable: true }
+        commissionRate: { type: string }
+        isActive: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    FeePromotion:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        billerCode: { type: string }
+        serviceType: { type: string, nullable: true }
+        startAt: { type: string, format: date-time }
+        endAt: { type: string, format: date-time }
+        isActive: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    AuditEntry:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        actorId: { type: string, format: uuid, nullable: true }
+        actorRole: { type: string, example: customer }
+        action: { type: string, example: payment.held }
+        entityType: { type: string, enum: [payment, wallet, user, reconciliation_report, refund_request] }
+        entityReference: { type: string }
+        amount: { type: string, nullable: true, example: '352.50' }
+        reason: { type: string, nullable: true }
+        metadata: { type: object }
+        createdAt: { type: string, format: date-time }
+    ReconciliationReport:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        billerCode: { type: string, nullable: true }
+        settlementDate: { type: string, format: date }
+        createdBy: { type: string, format: uuid, nullable: true }
+        settlementCount: { type: integer }
+        matchedCount: { type: integer }
+        differenceCount: { type: integer }
+        differences:
+          type: array
+          items:
+            type: object
+            properties:
+              reference: { type: string }
+              differenceType:
+                type: string
+                enum: [unknown_reference, missing_from_settlement, amount_mismatch, status_mismatch, duplicate_in_settlement]
+              settlementAmount: { type: string, nullable: true }
+              settlementStatus: { type: string, nullable: true }
+              paylinkAmount: { type: string, nullable: true }
+              paylinkStatus: { type: string, nullable: true }
+              detail: { type: string }
+        createdAt: { type: string, format: date-time }
+
+    RefundRequest:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        paymentId: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        amount: { $ref: '#/components/schemas/Money' }
+        status: { type: string, enum: [pending, approved, rejected] }
+        reason: { type: string, nullable: true }
+        rejectionReason: { type: string, nullable: true }
+        reviewedBy: { type: string, format: uuid, nullable: true }
+        createdAt: { type: string, format: date-time }
+        reviewedAt: { type: string, format: date-time, nullable: true }
