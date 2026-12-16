@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response } from 'express';
+import { AuthRequest } from '../../lib/auth/auth.middleware';
 import { ZodType } from 'zod';
 import { AppError } from '../../lib/error/error';
 import {
@@ -71,12 +72,13 @@ export class UserController {
 
   // POST /users/:id/upgrade
   upgradeVerification = async (
-    req: Request,
+    req: AuthRequest,
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const user = await this.userService.upgradeVerification(String(req.params.id));
+      if (!req.user) throw new AppError('Authentication token is required', 401);
+      const user = await this.userService.upgradeVerification(req.user, String(req.params.id));
       res.status(200).json(user);
     } catch (err) {
       next(err);
@@ -85,13 +87,14 @@ export class UserController {
 
   // POST /users/:id/block
   blockUser = async (
-    req: Request,
+    req: AuthRequest,
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
     try {
+      if (!req.user) throw new AppError('Authentication token is required', 401);
       const data = parseBody(BlockUserDTO, req.body);
-      const user = await this.userService.blockUser(String(req.params.id), data);
+      const user = await this.userService.blockUser(req.user, String(req.params.id), data);
       res.status(200).json(user);
     } catch (err) {
       next(err);
@@ -100,12 +103,13 @@ export class UserController {
 
   // POST /users/:id/unblock
   unblockUser = async (
-    req: Request,
+    req: AuthRequest,
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const user = await this.userService.unblockUser(String(req.params.id));
+      if (!req.user) throw new AppError('Authentication token is required', 401);
+      const user = await this.userService.unblockUser(req.user, String(req.params.id));
       res.status(200).json(user);
     } catch (err) {
       next(err);

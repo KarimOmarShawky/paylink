@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../../lib/auth/auth.middleware';
 import { Database } from '../../lib/db';
+import { AuditRepository } from '../audit/audit.repo';
+import { AuditService } from '../audit/audit.service';
 import { FeeRepository } from '../fee/fee.repo';
 import { FeeService } from '../fee/fee.service';
 import { LedgerRepository } from '../ledger/ledger.repo';
@@ -25,7 +27,11 @@ const database = Database.getInstance();
 const pool = database.getPool();
 
 const billerRepository = new BillerRepository(pool);
-const billerService = new BillerService(billerRepository);
+const billerService = new BillerService(
+  billerRepository,
+  database,
+  new AuditService(new AuditRepository(pool)),
+);
 
 const feeService = new FeeService(new FeeRepository(pool));
 const integrationConfig = loadBillerIntegrationConfig();

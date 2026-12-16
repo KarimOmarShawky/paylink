@@ -6,6 +6,8 @@ import { LedgerRepository } from '../ledger/ledger.repo';
 import { WalletController } from './wallet.controller';
 import { WalletRepository } from './wallet.repo';
 import { WalletService } from './wallet.service';
+import { AuditRepository } from '../audit/audit.repo';
+import { AuditService } from '../audit/audit.service';
 
 // Wire the wallet module: repositories -> service -> controller.
 const database = Database.getInstance();
@@ -15,6 +17,7 @@ const walletService = new WalletService(
   walletRepository,
   ledgerRepository,
   database,
+  new AuditService(new AuditRepository(database.getPool())),
 );
 const walletController = new WalletController(walletService);
 

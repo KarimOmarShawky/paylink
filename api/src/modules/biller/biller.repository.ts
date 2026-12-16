@@ -1,4 +1,5 @@
 import { Pool } from 'pg';
+import { DbExecutor } from '../../lib/db';
 import {
   Biller,
   BillerProtocol,
@@ -27,7 +28,7 @@ export class BillerRepository {
     name: string;
     protocol: BillerProtocol;
     timeout_seconds: number;
-  }): Promise<Biller> {
+  }, executor: DbExecutor = this.db): Promise<Biller> {
     const query = `
       INSERT INTO billers (
         code, name, protocol, timeout_seconds
@@ -43,7 +44,7 @@ export class BillerRepository {
       data.timeout_seconds,
     ];
 
-    const result = await this.db.query<Biller>(query, values);
+    const result = await executor.query<Biller>(query, values);
     const biller = result.rows[0];
 
     if (!biller) {
@@ -96,6 +97,7 @@ export class BillerRepository {
       status?: BillerStatus;
       timeout_seconds?: number;
     },
+    executor: DbExecutor = this.db,
   ): Promise<Biller | null> {
     const query = `
       UPDATE billers
@@ -116,7 +118,7 @@ export class BillerRepository {
       id,
     ];
 
-    const result = await this.db.query<Biller>(query, values);
+    const result = await executor.query<Biller>(query, values);
     return result.rows[0] ?? null;
   }
 
@@ -128,7 +130,7 @@ export class BillerRepository {
     name: string;
     min_amount: string;
     max_amount: string;
-  }): Promise<Service> {
+  }, executor: DbExecutor = this.db): Promise<Service> {
     const query = `
       INSERT INTO services (
         biller_id,
@@ -151,7 +153,7 @@ export class BillerRepository {
       data.max_amount,
     ];
 
-    const result = await this.db.query<Service>(query, values);
+    const result = await executor.query<Service>(query, values);
     const service = result.rows[0];
 
     if (!service) {
@@ -185,6 +187,7 @@ export class BillerRepository {
       max_amount?: string;
       is_active?: boolean;
     },
+    executor: DbExecutor = this.db,
   ): Promise<Service | null> {
     const query = `
       UPDATE services
@@ -207,7 +210,7 @@ export class BillerRepository {
       id,
     ];
 
-    const result = await this.db.query<Service>(query, values);
+    const result = await executor.query<Service>(query, values);
     return result.rows[0] ?? null;
   }
 
@@ -219,7 +222,7 @@ export class BillerRepository {
     label: string;
     validation_regex: string | null;
     is_required: boolean;
-  }): Promise<InputField> {
+  }, executor: DbExecutor = this.db): Promise<InputField> {
     const query = `
       INSERT INTO input_fields (
         service_id,
@@ -242,7 +245,7 @@ export class BillerRepository {
       data.is_required,
     ];
 
-    const result = await this.db.query<InputField>(query, values);
+    const result = await executor.query<InputField>(query, values);
     const inputField = result.rows[0];
 
     if (!inputField) {
@@ -315,8 +318,9 @@ export class BillerRepository {
       validation_regex?: string | null;
       is_required?: boolean;
     },
+    executor: DbExecutor = this.db,
   ): Promise<InputField | null> {
-    const result = await this.db.query<InputField>(
+    const result = await executor.query<InputField>(
       `UPDATE input_fields
        SET field_name = COALESCE($1, field_name),
            label = COALESCE($2, label),

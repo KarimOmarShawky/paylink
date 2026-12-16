@@ -40,17 +40,35 @@ describe('Payment State Pattern', () => {
     expect(context.status).toBe(PaymentStatus.Initiated);
   });
 
-  it('keeps completed, refunded and rejected final', () => {
+  it('keeps refunded and rejected fully final (brief 2.5)', () => {
     for (const status of [
-      PaymentStatus.Completed,
       PaymentStatus.Refunded,
       PaymentStatus.Rejected,
     ]) {
-      const context = new PaymentContext(status);
-      expect(() => context.request(PaymentStatus.Initiated)).toThrow(
-        InvalidPaymentTransitionError,
-      );
-      expect(context.status).toBe(status);
+      for (const next of Object.values(PaymentStatus)) {
+        const context = new PaymentContext(status);
+        expect(() => context.request(next)).toThrow(
+          InvalidPaymentTransitionError,
+        );
+        expect(context.status).toBe(status);
+      }
+    }
+  });
+
+  // The sole documented exception to "Completed is final" (2.5) is the
+  // FR-27 support-approved refund: Completed -> Refunded, nothing else.
+  it('allows completed -> refunded as the sole exit from completed (FR-27)', () => {
+    for (const next of Object.values(PaymentStatus)) {
+      const context = new PaymentContext(PaymentStatus.Completed);
+      if (next === PaymentStatus.Refunded) {
+        context.request(next);
+        expect(context.status).toBe(PaymentStatus.Refunded);
+      } else {
+        expect(() => context.request(next)).toThrow(
+          InvalidPaymentTransitionError,
+        );
+        expect(context.status).toBe(PaymentStatus.Completed);
+      }
     }
   });
 });
