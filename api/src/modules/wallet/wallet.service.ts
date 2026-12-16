@@ -7,6 +7,8 @@ import {
   LedgerEntryType,
 } from '../ledger/ledger.model';
 import { LedgerRepository } from '../ledger/ledger.repo';
+import { AuditAction } from '../audit/audit.model';
+import type { AuditWriter } from '../audit/audit.service';
 import { TopUpDTOType, TopUpResponseDTO } from './wallet.dto';
 import { WalletRepository } from './wallet.repo';
 
@@ -15,6 +17,8 @@ export class WalletService {
     private readonly walletRepository: WalletRepository,
     private readonly ledgerRepository: LedgerRepository,
     private readonly database: Pick<Database, 'transaction'>,
+    // FR-25 audit writer, wired in wallet.routes.ts.
+    private readonly audit?: AuditWriter,
   ) {}
 
   async topUp(
@@ -42,6 +46,19 @@ export class WalletService {
         bucket: BalanceBucket.Available,
         amount: data.amount,
         reference: `topup:${data.method}`,
+      });
+
+      // FR-25: a top-up is a money movement, audited in the same
+      // transaction as its ledger entry.
+      await this.audit?.record(client, {
+        actorId: authUser.id,
+        actorRole: authUser.role,
+        action: AuditAction.WalletTopUp,
+        entityType: 'wallet',
+        entityReference: wallet.id,
+        amount: data.amount,
+        reason: `Wallet top-up by ${data.method}`,
+        metadata: { userId, method: data.method },
       });
 
       const balance = await this.ledgerRepository.getBalance(

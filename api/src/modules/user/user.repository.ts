@@ -106,6 +106,7 @@ export class UserRepository {
   async updateVerificationLevel(
     id: string,
     level: VerificationLevel,
+    executor: DbExecutor = this.db,
   ): Promise<User | null> {
     const query = `
       UPDATE users
@@ -121,7 +122,7 @@ export class UserRepository {
 
     const values = [level, id, Role.Customer];
 
-    const result = await this.db.query<User>(query, values);
+    const result = await executor.query<User>(query, values);
 
     return result.rows[0] ?? null;
   }
@@ -131,6 +132,7 @@ export class UserRepository {
     id: string,
     reason: string,
     blockedUntil: Date | null,
+    executor: DbExecutor = this.db,
   ): Promise<User | null> {
     const query = `
       UPDATE users
@@ -145,13 +147,13 @@ export class UserRepository {
 
     const values = [UserStatus.Blocked, reason, blockedUntil, id];
 
-    const result = await this.db.query<User>(query, values);
+    const result = await executor.query<User>(query, values);
 
     return result.rows[0] ?? null;
   }
 
   // Unblock a user
-  async unblockUser(id: string): Promise<User | null> {
+  async unblockUser(id: string, executor: DbExecutor = this.db): Promise<User | null> {
     const query = `
       UPDATE users
       SET
@@ -165,7 +167,7 @@ export class UserRepository {
 
     const values = [UserStatus.Active, id];
 
-    const result = await this.db.query<User>(query, values);
+    const result = await executor.query<User>(query, values);
 
     return result.rows[0] ?? null;
   }

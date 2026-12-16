@@ -112,7 +112,9 @@ export class CompletedState extends PaymentStateBase {
   readonly status = PaymentStatus.Completed;
 
   change(context: PaymentContext, next: PaymentStatus): void {
-    this.changeTo(context, next, []);
+    // Sole exception to "Completed is final" (brief 2.5): the FR-27
+    // support-approved refund moves Completed -> Refunded, nothing else.
+    this.changeTo(context, next, [PaymentStatus.Refunded]);
   }
 }
 
