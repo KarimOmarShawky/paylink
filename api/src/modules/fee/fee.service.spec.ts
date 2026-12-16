@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { logger } from '../../lib/logger/logger';
 import {
   CalculateFeeDTO,
   CreatePromotionDTO,
@@ -457,6 +458,55 @@ describe('FeeService', () => {
     await expect(
       feeService.updateRule(admin, 'rule-electricity', { isActive: true }),
     ).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it('records audit logs with actorId when admin updates a rule or creates a promotion', async () => {
+    const infoSpy = jest.spyOn(logger, 'info').mockImplementation(() => undefined);
+
+    try {
+      await feeService.updateRule(
+        { id: 'admin-user-1', role: 'admin' },
+        'rule-electricity',
+        { fixedAmount: '3.00' },
+        'admin-user-1',
+      );
+
+      expect(infoSpy).toHaveBeenCalledWith(
+        'Fee rule audit',
+        expect.objectContaining({
+          action: 'FEE_RULE_UPDATED',
+          actorId: 'admin-user-1',
+          actorRole: 'admin',
+          feeRuleId: 'rule-electricity',
+          before: expect.objectContaining({ fixedAmount: '2.50' }),
+          after: expect.objectContaining({ fixedAmount: '3.00' }),
+        }),
+      );
+
+      await feeService.createPromotion(
+        { id: 'admin-user-2', role: 'admin' },
+        {
+          billerCode: 'ElectroCo',
+          serviceType: 'electricity',
+          startAt: '2026-12-01T00:00:00.000Z',
+          endAt: '2026-12-02T00:00:00.000Z',
+        },
+        'admin-user-2',
+      );
+
+      expect(infoSpy).toHaveBeenCalledWith(
+        'Fee promotion audit',
+        expect.objectContaining({
+          action: 'FEE_PROMOTION_CREATED',
+          actorId: 'admin-user-2',
+          actorRole: 'admin',
+          billerCode: 'ElectroCo',
+          serviceType: 'electricity',
+        }),
+      );
+    } finally {
+      infoSpy.mockRestore();
+    }
   });
 
   it('validates DTO inputs cleanly', () => {

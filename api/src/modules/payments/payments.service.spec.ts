@@ -829,6 +829,7 @@ describe('PaymentsService', () => {
       undefined,
       undefined,
       undefined,
+      {},
       async (payment) => {
         published.push({ reference: payment.reference, status: payment.status });
         return true;
@@ -988,6 +989,7 @@ describe('PaymentsService', () => {
       undefined,
       undefined,
       undefined,
+      {},
       (payment) => publishPaymentSettledFromPayment(payment, bus),
     );
 
