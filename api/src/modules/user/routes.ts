@@ -5,6 +5,8 @@ import {
 } from '../../lib/auth/auth.middleware';
 import { Database } from '../../lib/db';
 import { idempotencyMiddleware } from '../../lib/idempotency/idempotency';
+import { AuditRepository } from '../audit/audit.repo';
+import { AuditService } from '../audit/audit.service';
 import { WalletRepository } from '../wallet/wallet.repo';
 import { UserController } from './user.controller';
 import { UserRepository } from './user.repository';
@@ -18,6 +20,7 @@ const userService = new UserService(
   userRepository,
   walletRepository,
   database,
+  new AuditService(new AuditRepository(database.getPool())),
 );
 const userController = new UserController(userService);
 

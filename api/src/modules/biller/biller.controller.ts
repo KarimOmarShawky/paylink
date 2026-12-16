@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response } from 'express';
+import { AuthRequest } from '../../lib/auth/auth.middleware';
 import { ZodType } from 'zod';
 import { AppError } from '../../lib/error/error';
 import {
@@ -33,9 +34,10 @@ export class BillerController {
     private readonly topUpNetCallbackService?: TopUpNetCallbackService,
   ) {}
 
-  createBiller = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  createBiller = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
-      res.status(201).json(await this.billerService.createBiller(parseBody(CreateBillerDTO, req.body)));
+      if (!req.user) throw new AppError('Authentication token is required', 401);
+      res.status(201).json(await this.billerService.createBiller(req.user, parseBody(CreateBillerDTO, req.body)));
     } catch (err) { next(err); }
   };
 
@@ -54,16 +56,18 @@ export class BillerController {
     catch (err) { next(err); }
   };
 
-  updateBiller = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  updateBiller = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
+      if (!req.user) throw new AppError('Authentication token is required', 401);
       res.status(200).json(await this.billerService.updateBiller(
-        String(req.params.id), parseBody(UpdateBillerDTO, req.body),
+        req.user, String(req.params.id), parseBody(UpdateBillerDTO, req.body),
       ));
     } catch (err) { next(err); }
   };
 
-  createService = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try { res.status(201).json(await this.billerService.createService(parseBody(CreateServiceDTO, req.body))); }
+  createService = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
+    try { if (!req.user) throw new AppError('Authentication token is required', 401);
+      res.status(201).json(await this.billerService.createService(req.user, parseBody(CreateServiceDTO, req.body))); }
     catch (err) { next(err); }
   };
 
@@ -72,16 +76,18 @@ export class BillerController {
     catch (err) { next(err); }
   };
 
-  updateService = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  updateService = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
+      if (!req.user) throw new AppError('Authentication token is required', 401);
       res.status(200).json(await this.billerService.updateService(
-        String(req.params.id), parseBody(UpdateServiceDTO, req.body),
+        req.user, String(req.params.id), parseBody(UpdateServiceDTO, req.body),
       ));
     } catch (err) { next(err); }
   };
 
-  createInputField = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try { res.status(201).json(await this.billerService.createInputField(parseBody(CreateInputFieldDTO, req.body))); }
+  createInputField = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
+    try { if (!req.user) throw new AppError('Authentication token is required', 401);
+      res.status(201).json(await this.billerService.createInputField(req.user, parseBody(CreateInputFieldDTO, req.body))); }
     catch (err) { next(err); }
   };
 
@@ -90,10 +96,11 @@ export class BillerController {
     catch (err) { next(err); }
   };
 
-  updateInputField = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  updateInputField = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
+      if (!req.user) throw new AppError('Authentication token is required', 401);
       res.status(200).json(await this.billerService.updateInputField(
-        String(req.params.id), parseBody(UpdateInputFieldDTO, req.body),
+        req.user, String(req.params.id), parseBody(UpdateInputFieldDTO, req.body),
       ));
     } catch (err) { next(err); }
   };

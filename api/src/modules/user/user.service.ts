@@ -2,6 +2,8 @@ import bcrypt from 'bcrypt';
 import { signAccessToken } from '../../lib/auth/jwt';
 import type { Database } from '../../lib/db';
 import { AppError } from '../../lib/error/error';
+import { AuditAction } from '../audit/audit.model';
+import type { AuditWriter } from '../audit/audit.service';
 import { WalletRepository } from '../wallet/wallet.repo';
 import {
   BlockUserDTOType,
@@ -27,6 +29,7 @@ export class UserService {
     private readonly userRepository: UserRepository,
     private readonly walletRepository: WalletRepository,
     private readonly database: Pick<Database, 'transaction'>,
+    private readonly auditWriter?: AuditWriter,
   ) {}
 
   // Convert database User into a safe response DTO (no password hash).
@@ -138,64 +141,109 @@ export class UserService {
     return this.toUserDTO(user);
   }
 
-  // Upgrade a customer to verified level (FR-2).
-  async upgradeVerification(userId: string): Promise<UserDTO> {
-    const user = await this.userRepository.findById(userId);
-
-    if (!user) {
-      throw new AppError('User not found', 404);
+  private requireAuditWriter(): AuditWriter {
+    if (!this.auditWriter) {
+      throw new AppError('Audit log is not configured', 500, false);
     }
+    return this.auditWriter;
+  }
 
+  // Upgrade a customer to verified level (FR-2). FR-25: the audit row
+  // is written in the same transaction as the upgrade.
+  async upgradeVerification(
+    actor: { id: string; role: string },
+    userId: string,
+  ): Promise<UserDTO> {
+    const auditWriter = this.requireAuditWriter();
+    const user = await this.userRepository.findById(userId);
+    if (!user) throw new AppError('User not found', 404);
     if (user.role !== Role.Customer) {
       throw new AppError('Only customers can be upgraded', 409);
     }
-
     if (user.verification_level === VerificationLevel.Verified) {
       throw new AppError('User is already verified', 409);
     }
-
-    const updatedUser = await this.userRepository.updateVerificationLevel(
-      userId,
-      VerificationLevel.Verified,
-    );
-
-    if (!updatedUser) {
-      throw new AppError('User could not be upgraded', 409);
-    }
-
+    const updatedUser = await this.database.transaction(async (client) => {
+      const updated = await this.userRepository.updateVerificationLevel(
+        userId,
+        VerificationLevel.Verified,
+        client,
+      );
+      if (!updated) throw new AppError('User could not be upgraded', 409);
+      await auditWriter.record(client, {
+        actorId: actor.id,
+        actorRole: actor.role,
+        action: AuditAction.UserVerificationUpgraded,
+        entityType: 'user',
+        entityReference: userId,
+        amount: null,
+        reason: null,
+        metadata: {
+          before: { verificationLevel: user.verification_level },
+          after: { verificationLevel: updated.verification_level },
+        },
+      });
+      return updated;
+    });
     return this.toUserDTO(updatedUser);
   }
 
-  // Block a user (support action).
+  // Block a user (support action), audited atomically (FR-25).
   async blockUser(
+    actor: { id: string; role: string },
     userId: string,
     data: BlockUserDTOType,
   ): Promise<UserDTO> {
+    const auditWriter = this.requireAuditWriter();
     const blockedUntil = data.blockedUntil
       ? new Date(data.blockedUntil)
       : null;
-
-    const updatedUser = await this.userRepository.blockUser(
-      userId,
-      data.reason,
-      blockedUntil,
-    );
-
-    if (!updatedUser) {
-      throw new AppError('User not found', 404);
-    }
-
+    const updatedUser = await this.database.transaction(async (client) => {
+      const updated = await this.userRepository.blockUser(
+        userId,
+        data.reason,
+        blockedUntil,
+        client,
+      );
+      if (!updated) throw new AppError('User not found', 404);
+      await auditWriter.record(client, {
+        actorId: actor.id,
+        actorRole: actor.role,
+        action: AuditAction.UserBlocked,
+        entityType: 'user',
+        entityReference: userId,
+        amount: null,
+        reason: data.reason,
+        metadata: {
+          blockedUntil: blockedUntil?.toISOString() ?? null,
+        },
+      });
+      return updated;
+    });
     return this.toUserDTO(updatedUser);
   }
 
-  // Unblock a user (support action).
-  async unblockUser(userId: string): Promise<UserDTO> {
-    const updatedUser = await this.userRepository.unblockUser(userId);
-
-    if (!updatedUser) {
-      throw new AppError('User not found', 404);
-    }
-
+  // Unblock a user (support action), audited atomically (FR-25).
+  async unblockUser(
+    actor: { id: string; role: string },
+    userId: string,
+  ): Promise<UserDTO> {
+    const auditWriter = this.requireAuditWriter();
+    const updatedUser = await this.database.transaction(async (client) => {
+      const updated = await this.userRepository.unblockUser(userId, client);
+      if (!updated) throw new AppError('User not found', 404);
+      await auditWriter.record(client, {
+        actorId: actor.id,
+        actorRole: actor.role,
+        action: AuditAction.UserUnblocked,
+        entityType: 'user',
+        entityReference: userId,
+        amount: null,
+        reason: null,
+        metadata: {},
+      });
+      return updated;
+    });
     return this.toUserDTO(updatedUser);
   }
 }

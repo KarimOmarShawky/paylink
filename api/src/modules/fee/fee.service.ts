@@ -1,4 +1,7 @@
+import type { Database } from '../../lib/db';
 import { AppError } from '../../lib/error/error';
+import { AuditAction } from '../audit/audit.model';
+import type { AuditWriter } from '../audit/audit.service';
 import { logger } from '../../lib/logger/logger';
 import {
   CalculateFeeDTOType,
@@ -112,7 +115,21 @@ export class PromotionFeeStrategy implements FeeCalculationStrategy {
 }
 
 export class FeeService {
-  constructor(private readonly feeRepository: FeeRepository) {}
+  constructor(
+    private readonly feeRepository: FeeRepository,
+    private readonly database?: Pick<Database, 'transaction'>,
+    private readonly auditWriter?: AuditWriter,
+  ) {}
+
+  private requireAudit(): {
+    database: Pick<Database, 'transaction'>;
+    auditWriter: AuditWriter;
+  } {
+    if (!this.database || !this.auditWriter) {
+      throw new AppError('Audit log is not configured', 500, false);
+    }
+    return { database: this.database, auditWriter: this.auditWriter };
+  }
 
   // Seeded rules use lowercase snake_case service types (electricity,
   // mobile_topup, ...). Normalize every entry point the same way so a
@@ -274,9 +291,11 @@ export class FeeService {
   }
 
   async updateRule(
+    actor: { id: string; role: string },
     id: string,
     data: UpdateFeeRuleDTOType,
   ): Promise<FeeRuleDTO> {
+    const { database, auditWriter } = this.requireAudit();
     const existing = await this.feeRepository.findRuleById(id);
 
     if (!existing) {
@@ -314,7 +333,46 @@ export class FeeService {
 
     let updated;
     try {
-      updated = await this.feeRepository.updateRule(id, merged);
+      updated = await database.transaction(async (client) => {
+        const row = await this.feeRepository.updateRule(id, merged, client);
+        if (!row) throw new AppError('Fee rule not found', 404);
+        await auditWriter.record(client, {
+          actorId: actor.id,
+          actorRole: actor.role,
+          action: AuditAction.FeeRuleUpdated,
+          entityType: 'fee_rule',
+          entityReference: row.id,
+          amount: null,
+          reason: null,
+          metadata: {
+            serviceType: row.service_type,
+            billerCode: row.biller_code,
+            before: {
+              feeModel: existing.fee_model,
+              fixedAmount: existing.fixed_amount,
+              percentageRate: existing.percentage_rate,
+              minFee: existing.min_fee,
+              tierThreshold: existing.tier_threshold,
+              lowerTierFee: existing.lower_tier_fee,
+              upperTierFee: existing.upper_tier_fee,
+              commissionRate: existing.commission_rate,
+              isActive: existing.is_active,
+            },
+            after: {
+              feeModel: row.fee_model,
+              fixedAmount: row.fixed_amount,
+              percentageRate: row.percentage_rate,
+              minFee: row.min_fee,
+              tierThreshold: row.tier_threshold,
+              lowerTierFee: row.lower_tier_fee,
+              upperTierFee: row.upper_tier_fee,
+              commissionRate: row.commission_rate,
+              isActive: row.is_active,
+            },
+          },
+        });
+        return row;
+      });
     } catch (error) {
       // Activating a rule while another active rule already covers the
       // same service/biller hits the partial unique indexes in
@@ -376,15 +434,36 @@ export class FeeService {
   }
 
   async createPromotion(
+    actor: { id: string; role: string },
     data: CreatePromotionDTOType,
   ): Promise<FeePromotionDTO> {
-    const promotion = await this.feeRepository.createPromotion({
-      biller_code: data.billerCode,
-      service_type: data.serviceType
-        ? this.normalizeServiceType(data.serviceType)
-        : null,
-      start_at: new Date(data.startAt),
-      end_at: new Date(data.endAt),
+    const { database, auditWriter } = this.requireAudit();
+    const promotion = await database.transaction(async (client) => {
+      const created = await this.feeRepository.createPromotion({
+        biller_code: data.billerCode,
+        service_type: data.serviceType
+          ? this.normalizeServiceType(data.serviceType)
+          : null,
+        start_at: new Date(data.startAt),
+        end_at: new Date(data.endAt),
+      }, client);
+      await auditWriter.record(client, {
+        actorId: actor.id,
+        actorRole: actor.role,
+        action: AuditAction.FeePromotionCreated,
+        entityType: 'fee_promotion',
+        entityReference: created.id,
+        amount: null,
+        reason: null,
+        metadata: {
+          billerCode: created.biller_code,
+          serviceType: created.service_type,
+          startAt: created.start_at,
+          endAt: created.end_at,
+          isActive: created.is_active,
+        },
+      });
+      return created;
     });
 
     logger.info('Fee promotion created', {

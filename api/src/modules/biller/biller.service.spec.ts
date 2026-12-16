@@ -7,6 +7,18 @@ import {
   Service,
   InputField,
 } from './biller.model';
+const admin = { id: 'admin-1', role: 'admin' };
+class FakeAudit {
+  entries: Array<Record<string, unknown>> = [];
+  async record(_client: unknown, entry: Record<string, unknown>) {
+    this.entries.push(entry);
+  }
+}
+const fakeDatabase = {
+  transaction: async <T,>(work: (client: never) => Promise<T>): Promise<T> =>
+    work(undefined as never),
+};
+
 
 const biller: Biller = {
   id: 'b1',
@@ -138,15 +150,17 @@ class FakeBillerRepository {
 describe('BillerService catalog', () => {
   let repo: FakeBillerRepository;
   let service: BillerService;
+  let audit: FakeAudit;
 
   beforeEach(() => {
     repo = new FakeBillerRepository();
-    service = new BillerService(repo as never);
+    audit = new FakeAudit();
+    service = new BillerService(repo as never, fakeDatabase as never, audit as never);
   });
 
   it('rejects duplicate biller codes', async () => {
     await expect(
-      service.createBiller({
+      service.createBiller(admin, {
         code: 'ELECTRO',
         name: 'Duplicate',
         protocol: BillerProtocol.RestJson,
@@ -156,7 +170,7 @@ describe('BillerService catalog', () => {
   });
 
   it('creates a service only for an existing biller', async () => {
-    const created = await service.createService({
+    const created = await service.createService(admin, {
       biller_id: 'b1',
       service_type: 'electricity',
       name: 'Electricity',
@@ -165,9 +179,10 @@ describe('BillerService catalog', () => {
     });
 
     expect(created.biller_id).toBe('b1');
+    expect(audit.entries).toContainEqual(expect.objectContaining({ actorId: 'admin-1', action: 'biller_service.created' }));
 
     await expect(
-      service.createService({
+      service.createService(admin, {
         biller_id: 'missing',
         service_type: 'x',
         name: 'x',
@@ -179,14 +194,14 @@ describe('BillerService catalog', () => {
 
   it('rejects service amount ranges where max is below min', async () => {
     await expect(
-      service.updateService('s1', {
+      service.updateService(admin, 's1', {
         max_amount: '4.00',
       }),
     ).rejects.toMatchObject({ statusCode: 422 });
   });
 
   it('creates an input field only for an existing service', async () => {
-    const created = await service.createInputField({
+    const created = await service.createInputField(admin, {
       service_id: 's1',
       field_name: 'meter_number',
       label: 'Meter Number',
@@ -196,7 +211,7 @@ describe('BillerService catalog', () => {
     expect(created.service_id).toBe('s1');
 
     await expect(
-      service.createInputField({
+      service.createInputField(admin, {
         service_id: 'missing',
         field_name: 'x',
         label: 'x',

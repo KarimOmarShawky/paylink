@@ -13,6 +13,17 @@ export const AuditAction = {
   RefundRequested: 'refund.requested',
   RefundApproved: 'refund.approved',
   RefundRejected: 'refund.rejected',
+  UserVerificationUpgraded: 'user.verification_upgraded',
+  UserBlocked: 'user.blocked',
+  UserUnblocked: 'user.unblocked',
+  FeeRuleUpdated: 'fee_rule.updated',
+  FeePromotionCreated: 'fee_promotion.created',
+  BillerCreated: 'biller.created',
+  BillerUpdated: 'biller.updated',
+  BillerServiceCreated: 'biller_service.created',
+  BillerServiceUpdated: 'biller_service.updated',
+  BillerInputFieldCreated: 'biller_input_field.created',
+  BillerInputFieldUpdated: 'biller_input_field.updated',
 } as const;
 
 export type AuditActionType =
@@ -28,7 +39,12 @@ export interface AuditEntryInput {
     | 'wallet'
     | 'user'
     | 'reconciliation_report'
-    | 'refund_request';
+    | 'refund_request'
+    | 'fee_rule'
+    | 'fee_promotion'
+    | 'biller'
+    | 'biller_service'
+    | 'biller_input_field';
   entityReference: string;
   // Exact decimal string, never a JS number. Null when no money moved.
   amount: string | null;
