@@ -1,4 +1,9 @@
 import { describe, expect, it, jest } from '@jest/globals';
+import {
+  RedisStreamClient,
+  RedisStreamEventBus,
+  StreamReadResponse,
+} from '../../lib/events/event-bus';
 import { PaymentNotificationStatus } from './notification.model';
 import {
   createPaymentNotificationSubscriber,
@@ -118,5 +123,60 @@ describe('payment notification events (FR-22/FR-23)', () => {
     await publishPaymentSettledFromPayment(payment, bus);
     expect(subscriber.onPaymentSettled).not.toHaveBeenCalled();
     expect(bus.subscriberCount).toBe(0);
+  });
+
+  it('publishes PaymentCompleted through RedisStreamEventBus and delivers on consumeOnce', async () => {
+    const entries: Array<{ id: string; fields: string[] }> = [];
+    const acked: string[] = [];
+    const fakeRedis: RedisStreamClient = {
+      async xadd(_key, _id, ...args) {
+        const id = `1-${entries.length + 1}`;
+        entries.push({ id, fields: args });
+        return id;
+      },
+      async xgroup() {
+        return 'OK';
+      },
+      async xreadgroup(
+        _g,
+        _group,
+        _consumer,
+        _c,
+        count,
+        _b,
+        _block,
+        _s,
+        key,
+      ): Promise<StreamReadResponse> {
+        const unread = entries.filter((e) => !acked.includes(e.id));
+        if (unread.length === 0) return null;
+        return [[key, unread.slice(0, count).map((e) => [e.id, e.fields])]];
+      },
+      async xack(_key, _group, ...ids) {
+        acked.push(...ids);
+        return ids.length;
+      },
+    };
+
+    const streamBus = new RedisStreamEventBus(fakeRedis, {
+      streamKey: 'paylink:events',
+      consumerGroup: 'paylink-notifications',
+      consumerName: 'api-test',
+    });
+    const bus = new PaymentEventBus(streamBus);
+    const notifyPaymentResult = jest.fn(async () => ({}));
+    bus.subscribe(createPaymentNotificationSubscriber({ notifyPaymentResult }));
+
+    await expect(
+      publishPaymentSettledFromPayment(payment, bus),
+    ).resolves.toBe(true);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.fields).toContain('PaymentCompleted');
+    expect(notifyPaymentResult).not.toHaveBeenCalled();
+
+    const processed = await streamBus.consumeOnce('>');
+    expect(processed).toBe(1);
+    expect(notifyPaymentResult).toHaveBeenCalledTimes(1);
+    expect(acked).toEqual([entries[0]!.id]);
   });
 });

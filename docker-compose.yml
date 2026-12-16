@@ -51,6 +51,16 @@ services:
     environment:
       PORT: 3000
       DATABASE_URL: postgresql://paylink:paylink@db:5432/paylink
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      EVENT_BUS_DRIVER: redis
+      REDIS_EVENT_STREAM: paylink:events
+      REDIS_EVENT_GROUP: paylink-notifications
+      NOTIFICATION_MAX_RETRIES: 3
+      NOTIFICATION_RETRY_DELAY_MS: 100
+      SMS_PROVIDER_ENABLED: "true"
+      PUSH_PROVIDER_ENABLED: "true"
+      EMAIL_PROVIDER_ENABLED: "true"
       # Biller Integration: adapters talk to the mock billers above.
       ELECTROCO_BASE_URL: http://electroco-mock:4001
       ELECTROCO_HMAC_SECRET: dev-only-electroco-secret
@@ -62,6 +72,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       # Started, not healthy-gated: a biller outage must not stop the
       # app or payments to the other billers (resilience NFR).
       electroco-mock:
@@ -70,6 +82,16 @@ services:
         condition: service_started
       topupnet-mock:
         condition: service_started
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
 
 volumes:
   pgdata:

@@ -71,7 +71,7 @@ export class FeeController {
     try {
       const params = parse(FeeRuleParamsDTO, req.params);
       const data = parse(UpdateFeeRuleDTO, req.body);
-      const updated = await this.feeService.updateRule(params.id, data);
+      const updated = await this.feeService.updateRule(params.id, data, req.user?.id,);
 
       res.status(200).json(updated);
     } catch (err) {
@@ -101,8 +101,7 @@ export class FeeController {
   ): Promise<void> => {
     try {
       const data = parse(CreatePromotionDTO, req.body);
-      const promotion = await this.feeService.createPromotion(data);
-
+      const promotion = await this.feeService.createPromotion(data, req.user?.id,);
       res.status(201).json(promotion);
     } catch (err) {
       next(err);

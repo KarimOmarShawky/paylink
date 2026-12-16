@@ -33,6 +33,7 @@ import {
   simulatedBillerStatusQuery,
 } from './payments.simulated-biller';
 import { isValidIdempotencyKey } from '../../lib/idempotency/idempotency-key';
+import { publishPaymentSettledFromPayment } from '../notification/notification.payment-events';
 
 // Lock order rule for every transaction that touches both rows:
 // wallet first, then payment. settle, resolveUnknown, the recovery
@@ -49,6 +50,9 @@ export class PaymentsService {
     private readonly executeAtBiller: BillerExecutor = simulatedBiller,
     private readonly queryBillerStatus: BillerStatusQuery = simulatedBillerStatusQuery,
     private readonly config: PaymentConfig = PAYMENT_CONFIG,
+    private readonly publishPaymentSettled: (
+      payment: Payment,
+    ) => Promise<boolean | void> = publishPaymentSettledFromPayment,
   ) { }
 
   async createPayment(
@@ -124,6 +128,7 @@ export class PaymentsService {
       payment: Payment;
       balance: WalletBalance;
       shouldExecute: boolean;
+      shouldPublish: boolean;
     };
     try {
       held = await this.database.transaction(async (client) => {
@@ -147,6 +152,7 @@ export class PaymentsService {
             payment: existing,
             balance: await this.ledgerRepository.getBalance(wallet.id, client),
             shouldExecute: false,
+            shouldPublish: false,
           };
         }
 
@@ -200,7 +206,12 @@ export class PaymentsService {
             PaymentStatus.Rejected,
             rejection,
           );
-          return { payment: rejected, balance, shouldExecute: false };
+          return {
+            payment: rejected,
+            balance,
+            shouldExecute: false,
+            shouldPublish: true,
+          };
         }
 
         // Hold: available goes down, held goes up, same total. The money
@@ -237,6 +248,7 @@ export class PaymentsService {
           payment: current,
           balance: await this.ledgerRepository.getBalance(wallet.id, client),
           shouldExecute: true,
+          shouldPublish: false,
         };
       });
     } catch (error) {
@@ -259,6 +271,9 @@ export class PaymentsService {
     }
 
     if (!held.shouldExecute) {
+      if (held.shouldPublish) {
+        await this.notifyPaymentSettled(held.payment);
+      }
       return this.toDTO(held.payment, held.balance);
     }
 
@@ -302,6 +317,7 @@ export class PaymentsService {
         return {
           payment,
           balance: await this.ledgerRepository.getBalance(wallet.id, client),
+          settledNow: false,
         };
       }
 
@@ -314,8 +330,16 @@ export class PaymentsService {
       return {
         payment: current,
         balance: await this.ledgerRepository.getBalance(wallet.id, client),
+        settledNow: true,
       };
     });
+
+    if (
+      settled.settledNow &&
+      settled.payment.status !== PaymentStatus.Unknown
+    ) {
+      await this.notifyPaymentSettled(settled.payment);
+    }
 
     logger.info('Payment processed', {
       reference: settled.payment.reference,
@@ -383,6 +407,7 @@ export class PaymentsService {
         return {
           payment,
           balance: await this.ledgerRepository.getBalance(wallet.id, client),
+          settledNow: false,
         };
       }
       // Unknown is the normal case; sent_to_biller/funds_held are the
@@ -419,8 +444,16 @@ export class PaymentsService {
       return {
         payment: current,
         balance: await this.ledgerRepository.getBalance(wallet.id, client),
+        settledNow: true,
       };
     });
+
+    if (
+      settled.settledNow &&
+      settled.payment.status !== PaymentStatus.Unknown
+    ) {
+      await this.notifyPaymentSettled(settled.payment);
+    }
 
     return this.toDTO(settled.payment, settled.balance);
   }
@@ -824,6 +857,21 @@ export class PaymentsService {
       to_status: to,
       reason,
     });
+  }
+
+  // Publish terminal payment events outside DB transactions so notification
+  // or broker failures can never roll back money or block payment responses
+  // (FR-22, hard case 5).
+  private async notifyPaymentSettled(payment: Payment): Promise<void> {
+    try {
+      await this.publishPaymentSettled(payment);
+    } catch (error) {
+      logger.error('Failed to publish payment settled event', {
+        reference: payment.reference,
+        status: payment.status,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   private toDTO(payment: Payment, balance: WalletBalance): PaymentResponseDTO {

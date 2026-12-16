@@ -276,6 +276,7 @@ export class FeeService {
   async updateRule(
     id: string,
     data: UpdateFeeRuleDTOType,
+    actorId?: string,
   ): Promise<FeeRuleDTO> {
     const existing = await this.feeRepository.findRuleById(id);
 
@@ -334,6 +335,10 @@ export class FeeService {
 
     logger.info('Fee rule audit', {
       action: 'FEE_RULE_UPDATED',
+      actorId: actorId ?? null,
+      actorRole: actorId ? 'admin' : 'system',
+      reason: 'Admin updated fee rule',
+      timestamp: new Date().toISOString(),
       feeRuleId: updated.id,
       serviceType: updated.service_type,
       billerCode: updated.biller_code,
@@ -377,6 +382,7 @@ export class FeeService {
 
   async createPromotion(
     data: CreatePromotionDTOType,
+    actorId?: string,
   ): Promise<FeePromotionDTO> {
     const promotion = await this.feeRepository.createPromotion({
       biller_code: data.billerCode,
@@ -385,6 +391,20 @@ export class FeeService {
         : null,
       start_at: new Date(data.startAt),
       end_at: new Date(data.endAt),
+    });
+
+    logger.info('Fee promotion audit', {
+      action: 'FEE_PROMOTION_CREATED',
+      actorId: actorId ?? null,
+      actorRole: actorId ? 'admin' : 'system',
+      reason: 'Admin created fee promotion',
+      timestamp: new Date().toISOString(),
+      promotionId: promotion.id,
+      billerCode: promotion.biller_code,
+      serviceType: promotion.service_type,
+      startAt: promotion.start_at,
+      endAt: promotion.end_at,
+      isActive: promotion.is_active,
     });
 
     logger.info('Fee promotion created', {

@@ -274,6 +274,10 @@ export abstract class BaseChannelNotificationObserver
       metadata: event.metadata,
     });
 
+    if (created.status !== NotificationStatus.Pending) {
+      return toNotificationDTO(created);
+    }
+
     const delivered = await this.retryPolicy.deliverWithRetries(created);
     return toNotificationDTO(delivered);
   }

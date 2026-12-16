@@ -50,6 +50,17 @@ function booleanFlag(name: string, fallback: boolean): boolean {
   );
 }
 
+function eventBusDriver(fallback: 'redis' | 'memory'): 'redis' | 'memory' {
+  const raw = optional('EVENT_BUS_DRIVER')?.toLowerCase();
+  if (!raw) {
+    return fallback;
+  }
+  if (raw === 'redis' || raw === 'memory') {
+    return raw;
+  }
+  throw new Error("Environment variable EVENT_BUS_DRIVER must be 'redis' or 'memory'");
+}
+
 export const env = {
   db: {
     url: required('DATABASE_URL'),
@@ -71,5 +82,15 @@ export const env = {
     smsProviderEnabled: booleanFlag('SMS_PROVIDER_ENABLED', true),
     pushProviderEnabled: booleanFlag('PUSH_PROVIDER_ENABLED', true),
     emailProviderEnabled: booleanFlag('EMAIL_PROVIDER_ENABLED', true),
+  },
+  eventBus: {
+    driver: eventBusDriver(process.env.NODE_ENV === 'test' ? 'memory' : 'redis'),
+    streamKey: optional('REDIS_EVENT_STREAM') ?? 'paylink:events',
+    consumerGroup: optional('REDIS_EVENT_GROUP') ?? 'paylink-notifications',
+    consumerName:
+      optional('REDIS_EVENT_CONSUMER') ??
+      `api-${optional('HOSTNAME') ?? process.pid}`,
+    blockMs: nonNegativeInt('REDIS_EVENT_BLOCK_MS', 2000),
+    batchSize: nonNegativeInt('REDIS_EVENT_BATCH_SIZE', 20) || 20,
   },
 };
