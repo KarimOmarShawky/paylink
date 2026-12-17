@@ -1026,6 +1026,161 @@ describe('PaymentsService', () => {
     expect(pushSent).toBe(1);
     expect(notifications).toHaveLength(3);
   });
+
+  it('reconciliation resolves Unknown paid in caller transaction exactly once', async () => {
+    const auditEntries: unknown[] = [];
+    const published: Payment[] = [];
+    service = new PaymentsService(
+      paymentsRepo as never,
+      new FakeWalletRepo() as never,
+      ledgerRepo as never,
+      new FakeDatabase() as never,
+      () => '2.50',
+      async () => 'unknown',
+      async () => 'unknown',
+      undefined,
+      {
+        audit: {
+          record: async (_client: unknown, entry: unknown) => {
+            auditEntries.push(entry);
+          },
+        } as never,
+      },
+      async (payment) => {
+        published.push(payment);
+      },
+    );
+    const unknown = await pay('1239999');
+    lockOrder.length = 0;
+    const resolved = await service.resolveUnknownInTransaction(
+      undefined as never,
+      { id: support.id, role: 'support' },
+      unknown.reference,
+      'completed',
+      {
+        billerCode: 'Electroco',
+        amount: '200.00',
+        reason: 'Reconciliation confirms payment',
+      },
+    );
+    expect(lockOrder).toEqual(['wallet', 'payment']);
+    expect(resolved).toMatchObject({ settledNow: true, outcomeMatches: true });
+    expect(resolved.payment.status).toBe(PaymentStatus.Completed);
+    expect(await ledgerRepo.getBalance('wallet-1')).toEqual({
+      available: '297.50',
+      held: '0.00',
+    });
+    expect(auditEntries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ action: 'payment.resolved' }),
+        expect.objectContaining({ action: 'payment.charged' }),
+      ]),
+    );
+    await service.notifyReconciliationSettled(resolved.payment);
+    expect(published).toHaveLength(1);
+
+    const entryCount = ledgerRepo.entries.length;
+    const duplicate = await service.resolveUnknownInTransaction(
+      undefined as never,
+      { id: support.id, role: 'support' },
+      unknown.reference,
+      'completed',
+      { billerCode: 'electroco', amount: '200.00', reason: 'duplicate' },
+    );
+    expect(duplicate).toMatchObject({
+      settledNow: false,
+      alreadyFinal: true,
+      outcomeMatches: true,
+    });
+    expect(ledgerRepo.entries).toHaveLength(entryCount);
+  });
+
+  it('reconciliation resolves Unknown failed/missing by releasing the full hold', async () => {
+    const unknown = await pay('1239999');
+    const resolved = await service.resolveUnknownInTransaction(
+      undefined as never,
+      { id: support.id, role: 'support' },
+      unknown.reference,
+      'failed',
+      { billerCode: 'electroco', reason: 'Absent from settlement file' },
+    );
+    expect(resolved.payment.status).toBe(PaymentStatus.Refunded);
+    expect(await ledgerRepo.getBalance('wallet-1')).toEqual({
+      available: '500.00',
+      held: '0.00',
+    });
+    expect(
+      ledgerRepo.entries.filter(
+        (entry) => entry.type === LedgerEntryType.Commission,
+      ),
+    ).toEqual([]);
+  });
+
+  it('reconciliation biller mismatch moves no money', async () => {
+    const unknown = await pay('1239999');
+    const entryCount = ledgerRepo.entries.length;
+    const resolved = await service.resolveUnknownInTransaction(
+      undefined as never,
+      { id: support.id, role: 'support' },
+      unknown.reference,
+      'completed',
+      { billerCode: 'aquaco', amount: '200.00', reason: 'wrong biller' },
+    );
+    expect(resolved).toMatchObject({
+      settledNow: false,
+      blockedReason: 'biller_mismatch',
+    });
+    expect(resolved.payment.status).toBe(PaymentStatus.Unknown);
+    expect(ledgerRepo.entries).toHaveLength(entryCount);
+  });
+
+  it('reconciliation completion credits snapshotted agent commission once', async () => {
+    service = agentService();
+    const unknown = await payAsAgent('1239999');
+    expect(commissionEntries()).toEqual([]);
+    const resolved = await service.resolveUnknownInTransaction(
+      undefined as never,
+      { id: support.id, role: 'support' },
+      unknown.reference,
+      'completed',
+      { billerCode: 'electroco', amount: '200.00', reason: 'settlement paid' },
+    );
+    expect(resolved.settledNow).toBe(true);
+    expect(commissionEntries()).toHaveLength(1);
+    expect(commissionEntries()[0]).toMatchObject({
+      wallet_id: 'wallet-agent',
+      amount: '1.00',
+    });
+  });
+
+
+  it('reconciliation notification publish failure is thrown for recovery', async () => {
+    const failing = new PaymentsService(
+      paymentsRepo as never,
+      new FakeWalletRepo() as never,
+      ledgerRepo as never,
+      new FakeDatabase() as never,
+      () => '2.50',
+      async () => 'unknown',
+      async () => 'unknown',
+      undefined,
+      {},
+      async (_payment, options) => {
+        expect(options).toEqual({ durable: true });
+        throw new Error('redis down');
+      },
+    );
+    const unknown = await pay('1239999');
+    const resolved = await failing.resolveUnknownInTransaction(
+      undefined as never,
+      { id: support.id, role: 'support' },
+      unknown.reference,
+      'completed',
+      { billerCode: 'electroco', amount: '200.00', reason: 'settlement paid' },
+    );
+    await expect(
+      failing.notifyReconciliationSettled(resolved.payment),
+    ).rejects.toThrow('redis down');
+  });
+
 });
-
-

@@ -23,9 +23,13 @@ class FakeRedisStreamClient implements RedisStreamClient {
   groups = new Set<string>();
   groupStartIds: string[] = [];
   failXadd = false;
+  failXgroup = false;
+  hangXgroup = false;
+  calls: string[] = [];
   private seq = 0;
 
   async xadd(key: string, _id: string, ...args: string[]): Promise<string> {
+    this.calls.push('xadd');
     if (this.failXadd) {
       throw new Error('ECONNREFUSED redis unavailable');
     }
@@ -51,6 +55,13 @@ class FakeRedisStreamClient implements RedisStreamClient {
     group: string,
     id: string,
   ): Promise<string> {
+    this.calls.push('xgroup');
+    if (this.failXgroup) {
+      throw new Error('ECONNREFUSED redis unavailable');
+    }
+    if (this.hangXgroup) {
+      return new Promise<string>(() => undefined);
+    }
     const composite = `${key}:${group}`;
     if (this.groups.has(composite)) {
       throw new Error('BUSYGROUP Consumer Group name already exists');
@@ -309,4 +320,65 @@ describe('EventBus (InMemory & Redis Streams)', () => {
     ).resolves.toBeUndefined();
     expect(received).toEqual([{ paymentReference: 'pay_fallback' }]);
   });
+
+  it('durable publish ensures the consumer group before XADD', async () => {
+    const fakeRedis = new FakeRedisStreamClient();
+    const bus = makeBus(fakeRedis);
+    await bus.publish(
+      'SettlementFileReceived',
+      { eventId: 'event-1' },
+      { durable: true },
+    );
+    expect(fakeRedis.calls).toEqual(['xgroup', 'xadd']);
+    expect(fakeRedis.entries).toHaveLength(1);
+  });
+
+  it('durable publish throws on XADD failure without in-process fallback', async () => {
+    const fakeRedis = new FakeRedisStreamClient();
+    fakeRedis.failXadd = true;
+    const bus = makeBus(fakeRedis);
+    const handler = jest.fn(async () => undefined);
+    bus.subscribe('SettlementFileReceived', handler);
+    await expect(
+      bus.publish(
+        'SettlementFileReceived',
+        { eventId: 'event-1' },
+        { durable: true },
+      ),
+    ).rejects.toThrow('redis unavailable');
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('durable publish does not XADD when group creation fails', async () => {
+    const fakeRedis = new FakeRedisStreamClient();
+    fakeRedis.failXgroup = true;
+    const bus = makeBus(fakeRedis);
+    await expect(
+      bus.publish(
+        'SettlementFileReceived',
+        { eventId: 'event-1' },
+        { durable: true },
+      ),
+    ).rejects.toThrow('redis unavailable');
+    expect(fakeRedis.calls).toEqual(['xgroup']);
+    expect(fakeRedis.entries).toEqual([]);
+  });
+
+  it('start reports consumer-group failure while keeping recovery loop', async () => {
+    const fakeRedis = new FakeRedisStreamClient();
+    fakeRedis.failXgroup = true;
+    const bus = makeBus(fakeRedis, { blockMs: 1 });
+    await expect(bus.start()).rejects.toThrow('redis unavailable');
+    await bus.stop();
+  });
+
+  it('consumer group creation times out instead of hanging startup', async () => {
+    const fakeRedis = new FakeRedisStreamClient();
+    fakeRedis.hangXgroup = true;
+    const bus = makeBus(fakeRedis, { groupInitTimeoutMs: 5 });
+    await expect(bus.ensureConsumerGroup()).rejects.toThrow(
+      'Timed out creating Redis consumer group',
+    );
+  });
+
 });

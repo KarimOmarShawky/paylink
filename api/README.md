@@ -2,9 +2,11 @@
 
 Express 5 + TypeScript backend for PayLink (bill-payment wallet).
 
-## Run the full stack (API + PostgreSQL + Redis)
+## Run the full stack
 
-From this `api/` folder:
+From the repository root (the root Compose file also starts the three
+mock billers; the Compose file in this `api/` folder starts only the
+API, PostgreSQL and Redis):
 
 ```bash
 docker compose up --build
@@ -16,13 +18,13 @@ the brief's two-command run, because the migrations below are a manual
 extra step (they are not applied automatically).
 
 First run on a fresh database: apply the SQL migrations in
-`src/lib/migrations/` in filename order, from this `api/` folder (they
+`api/src/lib/migrations/` in filename order, from the repository root (they
 are not applied automatically yet; until they run, `/health` answers
 but the user/payment endpoints fail because the tables do not exist):
 
 ```bash
-for f in src/lib/migrations/*.sql; do
-  docker compose exec -T db psql -U paylink -d paylink_db < "$f"
+for f in api/src/lib/migrations/*.sql; do
+  docker compose exec -T db psql -U paylink -d paylink < "$f"
 done
 ```
 
@@ -34,8 +36,8 @@ npm install
 npm run dev
 ```
 
-Requires local PostgreSQL and Redis. Redis is the idempotency cache today;
-Redis Streams is the planned event bus for notifications/reconciliation.
+Requires local PostgreSQL and Redis. Redis is the idempotency cache and
+the Redis Streams event bus for notifications/reconciliation.
 
 ## Tests
 
@@ -57,12 +59,15 @@ and credits agent commission on completion), `biller` +
 ElectroCo/AquaCo/TopUpNet adapters), `notification` (settled-payment
 SMS/push/email), `refunds` (FR-27, bill amount only, fee kept),
 `fraud` (FR-19 velocity block), `audit` (FR-25 audit log) and
-`reconciliation` (FR-26 settlement comparison reports).
+`reconciliation` (FR-26 one-biller settlement-file intake over Redis
+Streams, comparison reports, and Unknown resolution from settlement
+evidence).
 
-Migrations `001`–`010` in `src/lib/migrations/` must all be applied
-on a fresh database, including `008` refund requests and `010`
-audit/reconciliation; payment, top-up and refund transactions write
+Migrations `001`–`012` in `src/lib/migrations/` must all be applied
+on a fresh database, including `008` refund requests, `010`
+audit/reconciliation, `011` notification dedupe and `012`
+reconciliation events; payment, top-up and refund transactions write
 audit rows and fail without the `audit_log` table.
 
 See the repository root `README.md` for design points and
-`docs/requirements.md` for the requirements.
+`../docs/requirements.md` for the requirements (single copy, in docs).

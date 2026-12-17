@@ -35,13 +35,8 @@ git switch --detach <known-good-commit-sha>
 
 ### Step 3: Build the API Image Locally
 
-Move to the API directory:
-
-```bash
-cd api
-```
-
-Build the API service:
+From the repository root (the root Compose file is the full stack,
+including the mock billers), build the API service:
 
 ```bash
 docker compose build app
@@ -88,6 +83,14 @@ Before deployment:
 - Ensure migrations are backward-compatible whenever possible.
 
 Never manually delete or modify production data as part of a rollback without an approved recovery plan.
+
+Migration `012` only adds reconciliation outbox/report/resolution
+tables and columns, a source-event unique index and the
+`biller_mismatch` difference type;
+older code can run against it, but it will not resolve Unknown
+payments or relay unpublished settlement intakes. Do not drop the
+intake/processed tables during rollback: they are the dedupe and
+audit evidence that prevents a second report or money movement.
 
 ## 6. Post-Rollback Actions
 

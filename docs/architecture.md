@@ -46,9 +46,47 @@ The TopUpNet callback also reaches Payment Processing through a small interface 
 | PaymentCompleted | Payment Processing | Notifications |
 | PaymentFailed | Payment Processing | Notifications |
 | PaymentRejected | Payment Processing | Notifications |
-| Reconciliation result | Reconciliation | Payment Processing |
+| SettlementFileReceived | Reconciliation intake (`POST /reconciliation/settlement-files`) | Reconciliation consumer |
 
-Reconciliation runs nightly or when the settlement file arrives. It does not listen to payment events. It publishes its results so Payment Processing can update payments.
+Reconciliation runs when one biller's daily settlement file
+arrives. `billerCode` is required, and `fileComplete` attests the
+file is that biller's complete list for the settlement date. A support/admin upload is recorded
+and audit-logged in the database first, then published durably as
+`SettlementFileReceived` to Redis Streams after the transaction
+commits: the consumer group is created/confirmed before XADD, a Redis
+failure is not hidden by in-process fallback, and `published_at` means
+XADD succeeded. An outbox relay republishes intake rows that never
+reached Redis or produced no report within the grace period, with
+lease/backoff/attempt cap, after which the intake is marked dead
+(`publish_dead_at` + last error) instead of silently dropped, and a
+manual retry revives it; republishing is idempotent. The same file
+under a different Idempotency-Key is recognised by fingerprint and
+returns the original intake/report. The consumer
+verifies the event against the recorded intake row, so a forged Redis
+entry cannot invent an uploader identity.
+
+The consumer compares the file only within that biller's scope
+(references belonging to another biller are `biller_mismatch`
+differences) and creates the report exactly once per settlement
+file, from one repeatable-read snapshot shared with the report
+transaction. Under brief 2.5 it also resolves Unknown payments from
+settlement evidence through Payment Processing's public interface,
+inside the same transaction as the processed marker, report and
+audit rows: an explicit paid entry completes
+(charge/fee/commission) and an explicit failed entry fails and
+releases the hold. Absence only fails an Unknown payment created on
+the settlement date when the file is attested complete
+(`fileComplete: true`), non-empty and for a date before today in
+Africa/Cairo; absence from today's, an empty or an unattested file
+is flagged only, because it does not prove the biller never
+received the money. Resolved payments count once, in
+`resolvedCount`, not also as differences. Notifications are
+published durably after commit (ADR-004): `notified_at` is set only
+after the durable publish succeeds, and a recovery sweep retries
+unnotified resolutions. Amount/biller
+mismatches, completed-missing, refunded/failed listed paid (Hard Case
+7) and duplicates remain flagged differences with no money movement.
+It does not listen to payment events.
 
 For Unknown payments, the customer receives a response saying the payment is still being processed.
 
