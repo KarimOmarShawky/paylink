@@ -22,11 +22,9 @@ export const notificationService = new NotificationService(
   userRepository,
 );
 
-// Observer wiring (FR-22): subscribe to payment-settled events. This module
-// is imported by routes.ts, so the subscription is active at app startup;
-// the payments module only has to publish (see notification.payment-events.ts
-// for the exact one-line hook, kept out of this branch to avoid conflicts
-// with the PRs that own the payments module).
+// Observer wiring (FR-22): subscribe to payment-settled events on the shared
+// EventBus (Redis Streams in runtime, in-memory in tests). PaymentsService
+// publishes after transactions commit so notification failures never affect money.
 paymentEvents.subscribe(
   createPaymentNotificationSubscriber(notificationService),
 );

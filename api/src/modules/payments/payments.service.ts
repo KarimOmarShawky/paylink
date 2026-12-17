@@ -33,10 +33,10 @@ import {
   simulatedBillerStatusQuery,
 } from './payments.simulated-biller';
 import { isValidIdempotencyKey } from '../../lib/idempotency/idempotency-key';
+import { publishPaymentSettledFromPayment } from '../notification/notification.payment-events';
 import { AuditAction } from '../audit/audit.model';
 import type { AuditWriter } from '../audit/audit.service';
 import type { VelocityService } from '../fraud/velocity.service';
-import { publishPaymentSettledFromPayment } from '../notification/notification.payment-events';
 
 // Optional cross-cutting hooks (FR-19 velocity, FR-25 audit). The
 // routes wire the real implementations; unit tests that construct
@@ -65,6 +65,9 @@ export class PaymentsService {
     private readonly queryBillerStatus: BillerStatusQuery = simulatedBillerStatusQuery,
     private readonly config: PaymentConfig = PAYMENT_CONFIG,
     private readonly hooks: PaymentsHooks = {},
+    private readonly publishPaymentSettled: (
+      payment: Payment,
+    ) => Promise<boolean | void> = publishPaymentSettledFromPayment,
   ) { }
 
   async createPayment(
@@ -140,6 +143,7 @@ export class PaymentsService {
       payment: Payment;
       balance: WalletBalance;
       shouldExecute: boolean;
+      shouldPublish: boolean;
     };
     try {
       held = await this.database.transaction(async (client) => {
@@ -163,6 +167,7 @@ export class PaymentsService {
             payment: existing,
             balance: await this.ledgerRepository.getBalance(wallet.id, client),
             shouldExecute: false,
+            shouldPublish: false,
           };
         }
 
@@ -231,6 +236,7 @@ export class PaymentsService {
               client,
             ),
             shouldExecute: false,
+            shouldPublish: true,
           };
         }
 
@@ -261,7 +267,12 @@ export class PaymentsService {
             amount: totalAmount,
             reason: rejection,
           });
-          return { payment: rejected, balance, shouldExecute: false };
+          return {
+            payment: rejected,
+            balance,
+            shouldExecute: false,
+            shouldPublish: true,
+          };
         }
 
         // Hold: available goes down, held goes up, same total. The money
@@ -314,6 +325,7 @@ export class PaymentsService {
           payment: current,
           balance: await this.ledgerRepository.getBalance(wallet.id, client),
           shouldExecute: true,
+          shouldPublish: false,
         };
       });
     } catch (error) {
@@ -337,9 +349,10 @@ export class PaymentsService {
 
     if (!held.shouldExecute) {
       // FR-22: notify after the transaction committed, never inside it,
-      // so a notification failure can never roll back money. The helper
-      // filters non-terminal states and never throws.
-      void publishPaymentSettledFromPayment(held.payment);
+      // so a notification failure can never roll back money.
+      if (held.shouldPublish) {
+        await this.notifyPaymentSettled(held.payment);
+      }
       return this.toDTO(held.payment, held.balance);
     }
 
@@ -383,6 +396,7 @@ export class PaymentsService {
         return {
           payment,
           balance: await this.ledgerRepository.getBalance(wallet.id, client),
+          settledNow: false,
         };
       }
 
@@ -396,8 +410,16 @@ export class PaymentsService {
       return {
         payment: current,
         balance: await this.ledgerRepository.getBalance(wallet.id, client),
+        settledNow: true,
       };
     });
+
+    if (
+      settled.settledNow &&
+      settled.payment.status !== PaymentStatus.Unknown
+    ) {
+      await this.notifyPaymentSettled(settled.payment);
+    }
 
     logger.info('Payment processed', {
       reference: settled.payment.reference,
@@ -408,7 +430,6 @@ export class PaymentsService {
       totalAmount: settled.payment.total_amount,
     });
 
-    void publishPaymentSettledFromPayment(settled.payment);
     return this.toDTO(settled.payment, settled.balance);
   }
 
@@ -525,9 +546,13 @@ export class PaymentsService {
     // resolution of an already-final payment must not re-notify, and a
     // payment refunded by an approved FR-27 refund must never get the
     // helper's biller-refused failure message.
-    if (!settled.alreadyFinal) {
-      void publishPaymentSettledFromPayment(settled.payment);
+    if (
+      !settled.alreadyFinal &&
+      settled.payment.status !== PaymentStatus.Unknown
+    ) {
+      await this.notifyPaymentSettled(settled.payment);
     }
+
     return this.toDTO(settled.payment, settled.balance);
   }
 
@@ -958,6 +983,21 @@ export class PaymentsService {
       to_status: to,
       reason,
     });
+  }
+
+  // Publish terminal payment events outside DB transactions so notification
+  // or broker failures can never roll back money or block payment responses
+  // (FR-22, hard case 5).
+  private async notifyPaymentSettled(payment: Payment): Promise<void> {
+    try {
+      await this.publishPaymentSettled(payment);
+    } catch (error) {
+      logger.error('Failed to publish payment settled event', {
+        reference: payment.reference,
+        status: payment.status,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   // FR-25 writer: same transaction as the money movement, so an

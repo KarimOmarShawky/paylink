@@ -104,7 +104,6 @@ export class FeeController {
       const data = parse(CreatePromotionDTO, req.body);
       if (!req.user) throw new AppError('Authentication token is required', 401);
       const promotion = await this.feeService.createPromotion(req.user, data);
-
       res.status(201).json(promotion);
     } catch (err) {
       next(err);

@@ -52,6 +52,49 @@ export class NotificationRepository {
     data: CreateNotificationRecord,
     executor: DbExecutor = this.db,
   ): Promise<Notification> {
+    if (data.payment_id) {
+      const result = await executor.query<Notification>(
+        `
+          INSERT INTO notifications (
+            user_id, payment_id,
+            payment_reference, event_type,
+            channel, recipient, subject,
+            message, failure_reason,
+            max_retries, metadata
+          )
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
+          ON CONFLICT (payment_id, event_type, channel)
+            WHERE payment_id IS NOT NULL
+          DO NOTHING
+          RETURNING ${NOTIFICATION_COLUMNS}
+        `,
+        [
+          data.user_id, data.payment_id,
+          data.payment_reference, data.event_type,
+          data.channel, data.recipient,
+          data.subject, data.message,
+          data.failure_reason, data.max_retries,
+          JSON.stringify(data.metadata),
+        ],
+      );
+
+      if (result.rows[0]) {
+        return result.rows[0];
+      }
+
+      const existing = await this.findByPaymentEventAndChannel(
+        data.payment_id,
+        data.event_type,
+        data.channel,
+        executor,
+      );
+      if (existing) {
+        return existing;
+      }
+
+      throw new Error('Failed to create or fetch notification');
+    }
+
     const result = await executor.query<Notification>(
       `
         INSERT INTO notifications (
@@ -142,6 +185,25 @@ export class NotificationRepository {
     );
 
     return result.rows;
+  }
+
+  async findByPaymentEventAndChannel(
+    paymentId: string,
+    eventType: NotificationEventType,
+    channel: NotificationChannel,
+    executor: DbExecutor = this.db,
+  ): Promise<Notification | null> {
+    const result = await executor.query<Notification>(
+      `
+        SELECT ${NOTIFICATION_COLUMNS}
+        FROM notifications
+        WHERE payment_id = $1 AND event_type = $2 AND channel = $3
+        LIMIT 1
+      `,
+      [paymentId, eventType, channel],
+    );
+
+    return result.rows[0] ?? null;
   }
 
   async listUndelivered(

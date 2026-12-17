@@ -274,6 +274,10 @@ export abstract class BaseChannelNotificationObserver
       metadata: event.metadata,
     });
 
+    if (created.status !== NotificationStatus.Pending) {
+      return toNotificationDTO(created);
+    }
+
     const delivered = await this.retryPolicy.deliverWithRetries(created);
     return toNotificationDTO(delivered);
   }
@@ -337,7 +341,11 @@ export abstract class BaseChannelNotificationObserver
       warnings.push(
         `${this.channel.toUpperCase()} notification could not be dispatched: ${reason}`,
       );
-      return null;
+      // Provider failures are recorded as failed/undelivered above and do
+      // not reach here. An unexpected dispatch/DB failure must propagate
+      // so the Redis Streams entry stays pending for recovery instead of
+      // being ACKed and lost.
+      throw err;
     }
   }
 }
