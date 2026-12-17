@@ -10,6 +10,7 @@ describe('ReconciliationService settlement events', () => {
   };
   const eventId = '7d7e9e12-7f6a-4e51-9d7b-6a2f5b9a1234';
   const data = {
+    billerCode: 'electroco',
     settlementDate: '2026-12-17',
     entries: [
       { reference: 'PAY-001', amount: '100.00', status: 'paid' as const },
@@ -17,12 +18,14 @@ describe('ReconciliationService settlement events', () => {
   };
   const report = {
     id: '9d7e9e12-7f6a-4e51-9d7b-6a2f5b9a1234',
-    biller_code: null,
+    biller_code: 'electroco',
     settlement_date: '2026-12-17',
     created_by: authUser.id,
     settlement_count: 1,
     matched_count: 0,
+    resolved_count: 0,
     difference_count: 1,
+    source_event_id: eventId,
     created_at: new Date('2026-12-17T10:00:00Z'),
   };
   const recordedEvent = {
@@ -30,7 +33,10 @@ describe('ReconciliationService settlement events', () => {
     uploaded_by: authUser.id,
     uploaded_by_role: 'support' as const,
     settlement: data,
+    received_at: new Date('2026-12-17T10:00:00Z'),
     published_at: null,
+    publish_attempts: 0,
+    next_publish_attempt_at: null,
   };
 
   function setup(options: {
@@ -38,9 +44,12 @@ describe('ReconciliationService settlement events', () => {
     inserted?: boolean;
     recorded?: typeof recordedEvent | null;
     publishFails?: boolean;
+    payments?: unknown[];
+    existingReport?: unknown;
+    billerExists?: boolean;
   } = {}) {
     const repository = {
-      listPaymentsForReport: jest.fn().mockResolvedValue([]),
+      listPaymentsForReport: jest.fn().mockResolvedValue(options.payments ?? []),
       markEventProcessed: jest
         .fn()
         .mockResolvedValue(!options.alreadyProcessed),
@@ -54,6 +63,32 @@ describe('ReconciliationService settlement events', () => {
           options.recorded === undefined ? recordedEvent : options.recorded,
         ),
       markSettlementEventPublished: jest.fn().mockResolvedValue(undefined),
+      recordSettlementPublishFailure: jest.fn().mockResolvedValue(undefined),
+      findReportBySourceEvent: jest
+        .fn()
+        .mockResolvedValue(options.existingReport ?? null),
+      claimSettlementEventsForPublish: jest.fn().mockResolvedValue([]),
+      recordResolutions: jest.fn().mockResolvedValue(undefined),
+      listUnnotifiedResolutions: jest.fn().mockResolvedValue([]),
+      markResolutionNotified: jest.fn().mockResolvedValue(undefined),
+    };
+    const audit = { record: jest.fn().mockResolvedValue(undefined) };
+    const resolver = {
+      resolveUnknownInTransaction: jest.fn().mockResolvedValue({
+        payment: {
+          reference: 'PAY-001',
+          amount: '100.00',
+          status: 'completed',
+        },
+        settledNow: true,
+        alreadyFinal: false,
+        outcomeMatches: true,
+        blockedReason: null,
+      }),
+      notifyReconciliationSettled: jest.fn().mockResolvedValue(undefined),
+      notifyReconciliationSettledByReference: jest
+        .fn()
+        .mockResolvedValue(undefined),
     };
     const publish = options.publishFails
       ? jest.fn().mockRejectedValue(new Error('redis down'))
@@ -65,14 +100,18 @@ describe('ReconciliationService settlement events', () => {
     const service = new ReconciliationService(
       repository as unknown as ReconciliationRepository,
       database as unknown as Pick<Database, 'transaction'>,
-      undefined,
+      audit as never,
       publish,
+      {
+        resolver: resolver as never,
+        billerExists: async () => options.billerExists ?? true,
+      },
     );
-    return { service, repository, publish };
+    return { service, repository, publish, audit, resolver };
   }
 
   it('records the settlement file before publishing the event', async () => {
-    const { service, repository, publish } = setup();
+    const { service, repository, publish, audit } = setup();
     const order: string[] = [];
     repository.recordSettlementEvent.mockImplementation(async () => {
       order.push('record');
@@ -97,6 +136,17 @@ describe('ReconciliationService settlement events', () => {
     });
     expect(repository.markSettlementEventPublished).toHaveBeenCalledWith(
       eventId,
+      300,
+    );
+    expect(audit.record).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({
+        actorId: authUser.id,
+        actorRole: 'support',
+        action: 'reconciliation.settlement_file_received',
+        entityType: 'reconciliation_settlement_file',
+        entityReference: eventId,
+      }),
     );
   });
 
@@ -132,6 +182,10 @@ describe('ReconciliationService settlement events', () => {
     ).rejects.toMatchObject({ statusCode: 503 });
     expect(repository.recordSettlementEvent).toHaveBeenCalledTimes(1);
     expect(repository.markSettlementEventPublished).not.toHaveBeenCalled();
+    expect(repository.recordSettlementPublishFailure).toHaveBeenCalledWith(
+      eventId,
+      60,
+    );
   });
 
   it('rejects a forged event that was never recorded', async () => {
@@ -184,4 +238,127 @@ describe('ReconciliationService settlement events', () => {
     expect(repository.markEventProcessed).toHaveBeenCalledWith({}, eventId);
     expect(repository.createReport).toHaveBeenCalledTimes(1);
   });
+
+  it('resolves Unknown paid through Payment Processing and notifies after report creation', async () => {
+    const { service, repository, resolver } = setup({
+      payments: [
+        {
+          reference: 'PAY-001',
+          amount: '100.00',
+          status: 'unknown',
+          biller_code: 'electroco',
+        },
+      ],
+    });
+    const result = await service.processSettlementEvent({
+      eventId,
+      uploadedBy: { id: authUser.id, role: 'support' },
+      settlement: data,
+    });
+    expect(result?.id).toBe(report.id);
+    expect(resolver.resolveUnknownInTransaction).toHaveBeenCalledWith(
+      {},
+      { id: authUser.id, role: 'support' },
+      'PAY-001',
+      'completed',
+      expect.objectContaining({ billerCode: 'electroco', amount: '100.00' }),
+    );
+    expect(repository.createReport).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({
+        billerCode: 'electroco',
+        resolvedCount: 1,
+        sourceEventId: eventId,
+        differences: [],
+      }),
+    );
+    expect(resolver.notifyReconciliationSettled).toHaveBeenCalledTimes(1);
+    expect(repository.recordResolutions).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({
+        eventId,
+        resolutions: [{ reference: 'PAY-001', outcome: 'completed' }],
+      }),
+    );
+    expect(repository.markResolutionNotified).toHaveBeenCalledWith(
+      eventId,
+      'PAY-001',
+    );
+  });
+
+  it('direct report creation is idempotent by source event', async () => {
+    const existingReport = { report, items: [] };
+    const { service, repository } = setup({
+      inserted: false,
+      existingReport,
+    });
+    const result = await service.createReportDirect(authUser, data, eventId);
+    expect(result.duplicate).toBe(true);
+    expect(result.report.id).toBe(report.id);
+    expect(repository.createReport).not.toHaveBeenCalled();
+  });
+
+  it('outbox relay republishes claimed intake and marks XADD success', async () => {
+    const { service, repository, publish } = setup();
+    repository.claimSettlementEventsForPublish.mockResolvedValue([
+      recordedEvent,
+    ]);
+    const result = await service.publishPendingSettlementEvents();
+    expect(result).toEqual({ claimed: 1, published: 1, failed: 0 });
+    expect(publish).toHaveBeenCalledWith({
+      eventId,
+      uploadedBy: { id: authUser.id, role: 'support' },
+      settlement: data,
+    });
+    expect(repository.markSettlementEventPublished).toHaveBeenCalledWith(
+      eventId,
+      300,
+    );
+  });
+
+  it('outbox relay records backoff when Redis publish fails', async () => {
+    const { service, repository } = setup({ publishFails: true });
+    repository.claimSettlementEventsForPublish.mockResolvedValue([
+      { ...recordedEvent, publish_attempts: 2 },
+    ]);
+    const result = await service.publishPendingSettlementEvents();
+    expect(result).toEqual({ claimed: 1, published: 0, failed: 1 });
+    expect(repository.recordSettlementPublishFailure).toHaveBeenCalledWith(
+      eventId,
+      240,
+      false,
+    );
+  });
+
+  it('rejects an unknown billerCode before recording intake', async () => {
+    const { service, repository, publish } = setup({ billerExists: false });
+    await expect(
+      service.receiveSettlementFile(authUser, data, eventId),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    expect(repository.recordSettlementEvent).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('duplicate event recovers unnotified resolution notifications', async () => {
+    const { service, repository, resolver } = setup({
+      alreadyProcessed: true,
+    });
+    repository.listUnnotifiedResolutions.mockResolvedValue([
+      { reference: 'PAY-001', outcome: 'completed' },
+    ]);
+    const result = await service.processSettlementEvent({
+      eventId,
+      uploadedBy: { id: authUser.id, role: 'support' },
+      settlement: data,
+    });
+    expect(result).toBeNull();
+    expect(
+      resolver.notifyReconciliationSettledByReference,
+    ).toHaveBeenCalledWith('PAY-001');
+    expect(repository.markResolutionNotified).toHaveBeenCalledWith(
+      eventId,
+      'PAY-001',
+    );
+  });
+
 });

@@ -26,6 +26,16 @@ describe('reconciliation event migration 012', () => {
     expect(sql).toMatch(/processed_at\s+TIMESTAMPTZ/i);
   });
 
+  it('adds outbox, report source and biller mismatch support', () => {
+    expect(sql).toMatch(/publish_attempts\s+INTEGER/i);
+    expect(sql).toMatch(/next_publish_attempt_at\s+TIMESTAMPTZ/i);
+    expect(sql).toContain('source_event_id');
+    expect(sql).toContain('resolved_count');
+    expect(sql).toContain("'biller_mismatch'");
+    expect(sql).toContain('Migration 012:');
+    expect(sql).toContain('uq_reconciliation_reports_source_event');
+  });
+
   it('has no byte-order mark', () => {
     expect(sql.charCodeAt(0)).not.toBe(0xfeff);
   });

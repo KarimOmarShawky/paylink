@@ -203,7 +203,7 @@ paths:
               required: [serviceType, amount]
               properties:
                 serviceType: { type: string, example: electricity }
-                billerCode: { type: string, example: electroco }
+                billerCode: { type: string, minLength: 1, maxLength: 50, example: electroco, description: Required; one settlement file belongs to one biller }
                 amount: { $ref: '#/components/schemas/Money' }
                 isAgentAssisted: { type: boolean, default: false }
                 at: { type: string, format: date-time }
@@ -303,7 +303,7 @@ paths:
               type: object
               required: [billerCode, serviceCode, billReference, amount]
               properties:
-                billerCode: { type: string, example: electroco }
+                billerCode: { type: string, minLength: 1, maxLength: 50, example: electroco, description: Required; one settlement file belongs to one biller }
                 serviceCode: { type: string, example: electricity }
                 billReference: { type: string, example: 'meter-123' }
                 amount: { $ref: '#/components/schemas/Money' }
@@ -413,10 +413,13 @@ paths:
   /reconciliation/settlement-files:
     post:
       summary: |
-        Receive a settlement file asynchronously (support/admin, FR-26).
-        The file is recorded, then published as SettlementFileReceived
-        to Redis Streams; the consumer creates the difference report.
-        Flags only: no payment is completed, failed or refunded.
+        Receive one biller's complete daily settlement file
+        asynchronously (support/admin, FR-26). The file is recorded
+        and audit-logged, then published durably as
+        SettlementFileReceived to Redis Streams; the consumer creates
+        the report and resolves Unknown payments from settlement
+        evidence (paid -> completed, failed/absent -> failed with
+        hold release). Mismatches stay flagged.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -440,6 +443,7 @@ paths:
                   eventId: { type: string, format: uuid }
                   status: { type: string, enum: [accepted] }
                   duplicate: { type: boolean }
+        '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
@@ -447,9 +451,17 @@ paths:
   /reconciliation/reports:
     post:
       summary: |
-        Compare a settlement file with PayLink records and store a
-        difference report (support/admin, FR-26). Flags only: no
-        payment is completed, failed or refunded by this call.
+        Synchronous manual reconciliation run (support/admin, FR-26)
+        with the same intake/audit/dedupe/Unknown-resolution rules as
+        the event flow. Repeating the same UUID Idempotency-Key and
+        body returns the original report (200) instead of a second
+        report or money movement.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: UUID source event ID for this settlement file.
+          schema: { type: string, format: uuid }
       requestBody:
         required: true
         content:
@@ -457,11 +469,19 @@ paths:
             schema: { $ref: '#/components/schemas/SettlementFile' }
       responses:
         '201':
-          description: Report with flagged differences
+          description: Report created, with resolvedCount and flagged differences
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ReconciliationReport' }
+        '200':
+          description: Original report for a repeated Idempotency-Key
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReconciliationReport' }
+        '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
     get:
       summary: List reconciliation reports (support/admin, FR-26)
       parameters:
@@ -476,6 +496,7 @@ paths:
               schema:
                 type: array
                 items: { $ref: '#/components/schemas/ReconciliationReport' }
+        '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
   /reconciliation/reports/{id}:
     get:
@@ -491,6 +512,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ReconciliationReport' }
+        '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
   /billers/catalog:
@@ -941,9 +963,9 @@ components:
         createdAt: { type: string, format: date-time }
     SettlementFile:
       type: object
-      required: [settlementDate, entries]
+      required: [billerCode, settlementDate, entries]
       properties:
-        billerCode: { type: string, example: electroco }
+        billerCode: { type: string, minLength: 1, maxLength: 50, example: electroco, description: Required; one settlement file belongs to one biller }
         settlementDate: { type: string, format: date }
         entries:
           type: array
@@ -966,6 +988,7 @@ components:
         createdBy: { type: string, format: uuid, nullable: true }
         settlementCount: { type: integer }
         matchedCount: { type: integer }
+        resolvedCount: { type: integer, description: Unknown payments settled from this file }
         differenceCount: { type: integer }
         differences:
           type: array
@@ -975,7 +998,7 @@ components:
               reference: { type: string }
               differenceType:
                 type: string
-                enum: [unknown_reference, missing_from_settlement, amount_mismatch, status_mismatch, duplicate_in_settlement]
+                enum: [unknown_reference, missing_from_settlement, amount_mismatch, status_mismatch, duplicate_in_settlement, biller_mismatch]
               settlementAmount: { type: string, nullable: true }
               settlementStatus: { type: string, nullable: true }
               paylinkAmount: { type: string, nullable: true }

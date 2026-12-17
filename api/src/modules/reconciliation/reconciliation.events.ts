@@ -30,5 +30,8 @@ export async function publishSettlementFileReceived(
   bus: EventBus = appEventBus,
 ): Promise<void> {
   const parsed = SettlementFileReceivedPayloadDTO.parse(payload);
-  await bus.publish(SETTLEMENT_FILE_RECEIVED, parsed);
+  // Durable: consumer group is ensured before XADD and a Redis
+  // failure throws instead of falling back to in-process dispatch,
+  // so published_at can only mean the broker accepted the event.
+  await bus.publish(SETTLEMENT_FILE_RECEIVED, parsed, { durable: true });
 }

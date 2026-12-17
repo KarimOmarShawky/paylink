@@ -2,26 +2,41 @@ import { toPiasters } from '../../lib/money';
 import {
   PayLinkPaymentSnapshot,
   ReconciliationDifference,
+  ReconciliationResolutionCandidate,
   ReconciliationResult,
   SettlementEntry,
 } from './reconciliation.model';
 
-// Pure comparison (FR-26, hard case 7). It only flags differences
-// for support to review: it never completes, fails or refunds a
-// payment by itself. In particular a payment PayLink holds as
-// Unknown that the settlement file lists as paid is flagged as a
-// status_mismatch, and a payment PayLink refunded that the biller
-// lists as paid is flagged too, because money may have moved twice.
+// Pure comparison (FR-26, hard case 7, brief 2.5). It flags true
+// differences and identifies Unknown payments the settlement evidence
+// can settle. It moves no money itself: ReconciliationService asks
+// Payment Processing to settle candidates inside the report
+// transaction, rechecking biller/amount/status under locks.
+//
+// Rules:
+// - Unknown + settlement paid (same biller/amount) -> Completed.
+// - Unknown + settlement failed (same biller/amount) -> Failed.
+// - Unknown absent from its biller's complete file for a settlement
+//   date on/after its creation date -> Failed. The repository only
+//   supplies Unknown payments in that biller/date scope, plus every
+//   payment named by the file so biller mismatches can be flagged.
+// - Completed missing from the file, refunded/failed listed paid,
+//   amount/biller mismatches and duplicates stay differences. In
+//   particular Hard Case 7 (failed listed paid) is never auto-fixed.
 export function compareSettlement(
+  billerCode: string,
   settlement: SettlementEntry[],
   paylinkPayments: PayLinkPaymentSnapshot[],
 ): ReconciliationResult {
   const differences: ReconciliationDifference[] = [];
+  const resolutions: ReconciliationResolutionCandidate[] = [];
   const byReference = new Map(
     paylinkPayments.map((payment) => [payment.reference, payment]),
   );
   const seenInSettlement = new Set<string>();
   let matchedCount = 0;
+  const sameBiller = (payment: PayLinkPaymentSnapshot): boolean =>
+    payment.biller_code.toLowerCase() === billerCode.trim().toLowerCase();
 
   for (const entry of settlement) {
     if (seenInSettlement.has(entry.reference)) {
@@ -53,7 +68,23 @@ export function compareSettlement(
     }
 
     let matched = true;
-    if (toPiasters(entry.amount) !== toPiasters(payment.amount)) {
+    if (!sameBiller(payment)) {
+      matched = false;
+      differences.push({
+        reference: entry.reference,
+        differenceType: 'biller_mismatch',
+        settlementAmount: entry.amount,
+        settlementStatus: entry.status,
+        paylinkAmount: payment.amount,
+        paylinkStatus: payment.status,
+        detail:
+          `Settlement file is for biller ${billerCode} but PayLink ` +
+          `payment belongs to ${payment.biller_code}; no money was moved`,
+      });
+    }
+    const amountMatches =
+      toPiasters(entry.amount) === toPiasters(payment.amount);
+    if (!amountMatches) {
       matched = false;
       differences.push({
         reference: entry.reference,
@@ -66,9 +97,29 @@ export function compareSettlement(
       });
     }
 
+    if (
+      payment.status === 'unknown' &&
+      sameBiller(payment) &&
+      amountMatches
+    ) {
+      matched = false;
+      resolutions.push({
+        reference: entry.reference,
+        outcome: entry.status === 'paid' ? 'completed' : 'failed',
+        reason:
+          entry.status === 'paid' ? 'settlement_paid' : 'settlement_failed',
+        settlementAmount: entry.amount,
+      });
+      continue;
+    }
+
     const settlementPaid = entry.status === 'paid';
     const paylinkPaid = payment.status === 'completed';
-    if (settlementPaid !== paylinkPaid) {
+    const paylinkFailed =
+      payment.status === 'failed' || payment.status === 'refunded';
+    const statusMatches =
+      (settlementPaid && paylinkPaid) || (!settlementPaid && paylinkFailed);
+    if (!statusMatches) {
       matched = false;
       differences.push({
         reference: entry.reference,
@@ -86,13 +137,11 @@ export function compareSettlement(
     if (matched) matchedCount += 1;
   }
 
-  // Completed PayLink payments the biller never listed: PayLink
-  // charged the customer but has no proof the biller received it.
   for (const payment of paylinkPayments) {
-    if (
-      payment.status === 'completed' &&
-      !seenInSettlement.has(payment.reference)
-    ) {
+    if (seenInSettlement.has(payment.reference) || !sameBiller(payment)) {
+      continue;
+    }
+    if (payment.status === 'completed') {
       differences.push({
         reference: payment.reference,
         differenceType: 'missing_from_settlement',
@@ -104,6 +153,23 @@ export function compareSettlement(
           'PayLink completed this payment but the settlement file ' +
           'does not list it',
       });
+    } else if (payment.status === 'unknown') {
+      differences.push({
+        reference: payment.reference,
+        differenceType: 'missing_from_settlement',
+        settlementAmount: null,
+        settlementStatus: null,
+        paylinkAmount: payment.amount,
+        paylinkStatus: payment.status,
+        detail:
+          'Unknown payment is absent from its biller settlement file; ' +
+          'reconciliation resolves it as failed and releases the hold',
+      });
+      resolutions.push({
+        reference: payment.reference,
+        outcome: 'failed',
+        reason: 'missing_from_settlement',
+      });
     }
   }
 
@@ -111,5 +177,6 @@ export function compareSettlement(
     settlementCount: settlement.length,
     matchedCount,
     differences,
+    resolutions,
   };
 }

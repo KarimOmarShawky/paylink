@@ -48,15 +48,30 @@ The TopUpNet callback also reaches Payment Processing through a small interface 
 | PaymentRejected | Payment Processing | Notifications |
 | SettlementFileReceived | Reconciliation intake (`POST /reconciliation/settlement-files`) | Reconciliation consumer |
 
-Reconciliation runs when a settlement file arrives. A support/admin
-upload is recorded in the database first, then published as
+Reconciliation runs when one biller's complete daily settlement file
+arrives. `billerCode` is required. A support/admin upload is recorded
+and audit-logged in the database first, then published durably as
 `SettlementFileReceived` to Redis Streams after the transaction
-commits; the consumer verifies the event against the recorded intake
-row and creates the difference report exactly once per event ID. It
-does not listen to payment events. Reports are flagging-only:
-publishing a reconciliation result back to Payment Processing to
-update Unknown payments is not implemented yet, so an Unknown payment
-waits for a human decision instead of being settled automatically.
+commits: the consumer group is created/confirmed before XADD, a Redis
+failure is not hidden by in-process fallback, and `published_at` means
+XADD succeeded. An outbox relay republishes intake rows that never
+reached Redis or produced no report within the grace period, with
+lease/backoff/attempt cap; republishing is idempotent. The consumer
+verifies the event against the recorded intake row, so a forged Redis
+entry cannot invent an uploader identity.
+
+The consumer compares the file only within that biller's scope
+(references belonging to another biller are `biller_mismatch`
+differences) and creates the report exactly once per event ID. Under
+brief 2.5 it also resolves Unknown payments from settlement evidence
+through Payment Processing's public interface, inside the same
+transaction as the processed marker, report and audit rows: paid
+completes (charge/fee/commission), failed or absence from the file
+for a settlement date on/after creation fails and releases the hold.
+Notifications are published after commit (ADR-004). Amount/biller
+mismatches, completed-missing, refunded/failed listed paid (Hard Case
+7) and duplicates remain flagged differences with no money movement.
+It does not listen to payment events.
 
 For Unknown payments, the customer receives a response saying the payment is still being processed.
 

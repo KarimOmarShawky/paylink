@@ -22,6 +22,7 @@ describe('settlement file producer to consumer', () => {
         role: 'admin',
       },
       settlement: {
+        billerCode: 'electroco',
         settlementDate: '2026-12-17',
         entries: [{ reference: 'PAY-001', amount: '100.00', status: 'paid' }],
       },
@@ -38,7 +39,7 @@ describe('settlement file producer to consumer', () => {
         {
           eventId: 'not-a-uuid',
           uploadedBy: { id: 'not-a-uuid', role: 'support' },
-          settlement: { settlementDate: '2026-12-17', entries: [] },
+          settlement: { billerCode: 'electroco', settlementDate: '2026-12-17', entries: [] },
         } as SettlementFileReceivedPayload,
         bus,
       ),

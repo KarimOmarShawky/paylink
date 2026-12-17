@@ -1,25 +1,46 @@
 import { createApp } from './app';
 import { appEventBus } from './lib/events/event-bus';
 import { logger } from './lib/logger/logger';
-import { registerReconciliationModuleConsumer } from './modules/reconciliation/reconciliation.module';
+import {
+  registerReconciliationModuleConsumer,
+  startReconciliationOutboxRelay,
+} from './modules/reconciliation/reconciliation.module';
 
 const port = Number(process.env.PORT) || 3000;
 
-// Register event consumers before starting the bus so no settlement
-// event is read before its handler exists.
-registerReconciliationModuleConsumer();
+let stopRelay: (() => void) | undefined;
+let server: ReturnType<ReturnType<typeof createApp>['listen']> | undefined;
 
-const server = createApp().listen(port, () => {
-  console.log(`PayLink API listening on port ${port}`);
-  void appEventBus.start().catch((err: unknown) => {
+async function start(): Promise<void> {
+  // Register consumers, create/confirm the Redis consumer group and
+  // start the settlement outbox relay before accepting HTTP traffic,
+  // so an upload cannot be XADDed before a group exists and skipped.
+  // If Redis is down at boot, durable settlement publishes re-ensure
+  // the group before XADD and fail into the outbox instead of being
+  // hidden by in-process fallback.
+  registerReconciliationModuleConsumer();
+  try {
+    await appEventBus.start();
+  } catch (err) {
     logger.error('Failed to start event bus consumer', {
       error: err instanceof Error ? err.message : String(err),
     });
+  }
+  stopRelay = startReconciliationOutboxRelay();
+  server = createApp().listen(port, () => {
+    console.log(`PayLink API listening on port ${port}`);
   });
-});
+}
+
+void start();
 
 function shutdown(): void {
+  stopRelay?.();
   void appEventBus.stop().finally(() => {
+    if (!server) {
+      process.exit(0);
+      return;
+    }
     server.close(() => {
       process.exit(0);
     });

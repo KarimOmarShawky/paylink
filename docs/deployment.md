@@ -37,6 +37,9 @@ for f in api/src/lib/migrations/*.sql; do
 done
 ```
 
+Migration `012` is safe to re-run on a database that already has the
+older intake/processed tables: it adds the outbox/report columns and
+fails loudly if a pre-existing table has a partial/different shape.
 Later runs against the same database volume do not need this step
 again. On an existing database, back it up first and apply only the
 pending migrations, in filename order. If a future release applies
@@ -67,6 +70,12 @@ stack above.
 - Configure production PostgreSQL, Redis and biller endpoints instead
   of the mock billers and local defaults.
 - Verify `/health` and the API logs after deployment.
+- Settlement uploads require `billerCode` (one biller's complete daily
+  file). The API creates/confirms the Redis consumer group before
+  accepting HTTP traffic and runs a settlement outbox relay
+  (`RECONCILIATION_RELAY_*` in `api/.env.example`); if Redis is down an
+  upload returns `503` after durable intake and is retried by the
+  relay or by repeating the same UUID `Idempotency-Key`.
 
 ## Rollback
 

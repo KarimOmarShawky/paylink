@@ -96,7 +96,7 @@ without it they are skipped.
 | `refunds` | Customer refund requests for completed payments, support-approved (FR-27); an approved refund returns the bill amount only, PayLink keeps the fee |
 | `fraud` | Velocity rule (FR-19): more than 5 payments in 60 seconds blocks the account for 10 minutes (config) |
 | `audit` | Append-only audit log of money movements and admin actions (FR-25), support/admin read |
-| `reconciliation` | Settlement-file intake over Redis Streams plus comparison reports flagging differences for support (FR-26); flags only, never settles by itself |
+| `reconciliation` | One biller's settlement-file intake over Redis Streams, comparison reports, and Unknown resolution from settlement evidence (FR-26) |
 
 ## Key design points
 
@@ -111,8 +111,13 @@ without it they are skipped.
   agent-assisted payment also credits the agent's commission (40% of the
   fee) in the same transaction.
 - **Unknown payments** keep funds held and are re-queried automatically
-  (with a configurable retry command for the status query); they are never
-  auto-refunded.
+  (with a configurable retry command for the status query). They are
+  never refunded on a guess: only a definite biller answer or the
+  biller's complete daily settlement file resolves them. Settlement
+  paid completes the payment (charge/fee/commission), settlement
+  failed or absence from that biller's file for the settlement date
+  fails it and releases the hold; amount/biller mismatches and Hard
+  Case 7 stay flagged for support.
 - **Limits, biller timeout, and retry delays** live in environment config
   (see `api/.env.example`), not in code.
 - **Service codes** for the fee module are the seeded fee-rule types:
@@ -125,7 +130,7 @@ without it they are skipped.
 ## Docs
 
 - Architecture and ADRs: `docs/`
-- Requirements: `docs/requirements.md`
+- Requirements: `docs/requirements.md` (the single requirements copy)
 - API code: `api/src/` (`modules/`, `lib/`, `routes.ts`)
 
 ## Deployment

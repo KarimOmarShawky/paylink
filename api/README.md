@@ -59,8 +59,9 @@ and credits agent commission on completion), `biller` +
 ElectroCo/AquaCo/TopUpNet adapters), `notification` (settled-payment
 SMS/push/email), `refunds` (FR-27, bill amount only, fee kept),
 `fraud` (FR-19 velocity block), `audit` (FR-25 audit log) and
-`reconciliation` (FR-26 settlement-file intake over Redis Streams and
-comparison reports).
+`reconciliation` (FR-26 one-biller settlement-file intake over Redis
+Streams, comparison reports, and Unknown resolution from settlement
+evidence).
 
 Migrations `001`–`012` in `src/lib/migrations/` must all be applied
 on a fresh database, including `008` refund requests, `010`
@@ -69,4 +70,4 @@ reconciliation events; payment, top-up and refund transactions write
 audit rows and fail without the `audit_log` table.
 
 See the repository root `README.md` for design points and
-`docs/requirements.md` for the requirements.
+`../docs/requirements.md` for the requirements (single copy, in docs).

@@ -30,6 +30,7 @@ describe('reconciliation event consumer', () => {
       role: 'support',
     },
     settlement: {
+      billerCode: 'electroco',
       settlementDate: '2026-12-17',
       entries: [{ reference: 'PAY-001', amount: '100.00', status: 'paid' }],
     },
@@ -58,7 +59,25 @@ describe('reconciliation event consumer', () => {
       'invalid settlement date',
       {
         ...validPayload,
-        settlement: { settlementDate: '2026-02-30', entries: [] },
+        settlement: { billerCode: 'electroco', settlementDate: '2026-02-30', entries: [] },
+      },
+    ],
+    [
+      'future settlement date',
+      {
+        ...validPayload,
+        settlement: {
+          billerCode: 'electroco',
+          settlementDate: '2999-01-01',
+          entries: [],
+        },
+      },
+    ],
+    [
+      'missing billerCode',
+      {
+        ...validPayload,
+        settlement: { settlementDate: '2026-12-17', entries: [] },
       },
     ],
     ['missing settlement', { ...validPayload, settlement: undefined }],

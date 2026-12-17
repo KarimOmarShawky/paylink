@@ -10,6 +10,7 @@ export const AuditAction = {
   WalletTopUp: 'wallet.topup',
   AccountVelocityBlocked: 'account.velocity_blocked',
   ReconciliationReportCreated: 'reconciliation.report_created',
+  SettlementFileReceived: 'reconciliation.settlement_file_received',
   RefundRequested: 'refund.requested',
   RefundApproved: 'refund.approved',
   RefundRejected: 'refund.rejected',
@@ -39,6 +40,7 @@ export interface AuditEntryInput {
     | 'wallet'
     | 'user'
     | 'reconciliation_report'
+    | 'reconciliation_settlement_file'
     | 'refund_request'
     | 'fee_rule'
     | 'fee_promotion'

@@ -47,6 +47,18 @@ export interface PaymentsHooks {
 }
 
 type AuditActor = { id: string | null; role: string };
+
+export interface ReconciliationResolutionResult {
+  payment: Payment;
+  settledNow: boolean;
+  alreadyFinal: boolean;
+  outcomeMatches: boolean;
+  blockedReason:
+    | 'biller_mismatch'
+    | 'amount_mismatch'
+    | 'not_unknown'
+    | null;
+}
 const SYSTEM_ACTOR: AuditActor = { id: null, role: 'system' };
 
 // Lock order rule for every transaction that touches both rows:
@@ -554,6 +566,144 @@ export class PaymentsService {
     }
 
     return this.toDTO(settled.payment, settled.balance);
+  }
+
+  // Reconciliation (brief 2.5/2.7, ADR-004): settle one Unknown payment
+  // inside the caller's transaction, so the processed-event marker,
+  // report, ledger movement, state change and audit rows commit or
+  // roll back together. The caller notifies after commit only when
+  // settledNow is true. Biller/amount are rechecked under the wallet
+  // -> payment locks; a mismatch moves no money and is reported back
+  // as a difference instead of aborting the whole settlement file.
+  async resolveUnknownInTransaction(
+    client: PoolClient,
+    actor: { id: string; role: 'support' | 'admin' },
+    reference: string,
+    outcome: 'completed' | 'failed',
+    expected: {
+      billerCode: string;
+      amount?: string;
+      reason: string;
+    },
+  ): Promise<ReconciliationResolutionResult> {
+    const known = await this.paymentsRepository.findByReference(
+      reference,
+      client,
+    );
+    if (!known) {
+      throw new AppError('Payment not found', 404);
+    }
+    const wallet = await this.walletRepository.findByUserIdForUpdate(
+      known.user_id,
+      client,
+    );
+    if (!wallet || wallet.id !== known.wallet_id) {
+      throw new AppError('Wallet not found', 404);
+    }
+    const payment = await this.paymentsRepository.findByReferenceForUpdate(
+      reference,
+      client,
+    );
+    if (!payment) {
+      throw new AppError('Payment not found', 404);
+    }
+    if (
+      payment.biller_code.toLowerCase() !==
+      expected.billerCode.trim().toLowerCase()
+    ) {
+      return {
+        payment,
+        settledNow: false,
+        alreadyFinal: false,
+        outcomeMatches: false,
+        blockedReason: 'biller_mismatch',
+      };
+    }
+    if (
+      expected.amount !== undefined &&
+      toPiasters(payment.amount) !== toPiasters(expected.amount)
+    ) {
+      return {
+        payment,
+        settledNow: false,
+        alreadyFinal: false,
+        outcomeMatches: false,
+        blockedReason: 'amount_mismatch',
+      };
+    }
+    if (payment.status === PaymentStatus.Completed) {
+      return {
+        payment,
+        settledNow: false,
+        alreadyFinal: true,
+        outcomeMatches: outcome === 'completed',
+        blockedReason: null,
+      };
+    }
+    if (payment.status === PaymentStatus.Refunded) {
+      return {
+        payment,
+        settledNow: false,
+        alreadyFinal: true,
+        outcomeMatches: outcome === 'failed',
+        blockedReason: null,
+      };
+    }
+    if (payment.status !== PaymentStatus.Unknown) {
+      return {
+        payment,
+        settledNow: false,
+        alreadyFinal:
+          payment.status === PaymentStatus.Rejected ||
+          payment.status === PaymentStatus.Failed,
+        outcomeMatches:
+          payment.status === PaymentStatus.Failed && outcome === 'failed',
+        blockedReason: 'not_unknown',
+      };
+    }
+    await this.audit(client, actor, {
+      action: AuditAction.PaymentResolved,
+      entityType: 'payment',
+      entityReference: payment.reference,
+      amount: payment.total_amount,
+      reason: expected.reason,
+      metadata: {
+        fromStatus: payment.status,
+        outcome,
+        source: 'reconciliation',
+        billerCode: expected.billerCode,
+      },
+    });
+    const settled = await this.settleOutcome(
+      client,
+      wallet.id,
+      payment,
+      outcome,
+      actor,
+    );
+    return {
+      payment: settled,
+      settledNow: true,
+      alreadyFinal: false,
+      outcomeMatches: true,
+      blockedReason: null,
+    };
+  }
+
+  // Post-commit notification for a payment settled inside another
+  // module's transaction. Duplicate notification rows are prevented by
+  // the notification module's payment/event/channel unique index.
+  async notifyReconciliationSettled(payment: Payment): Promise<void> {
+    await this.notifyPaymentSettled(payment);
+  }
+
+  async notifyReconciliationSettledByReference(
+    reference: string,
+  ): Promise<void> {
+    const payment = await this.paymentsRepository.findByReference(reference);
+    if (payment) {
+      await this.notifyPaymentSettled(payment);
+    }
   }
 
   // Recovery sweep (hard case 2): a payment still in

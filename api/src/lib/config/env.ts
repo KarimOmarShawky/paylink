@@ -83,6 +83,18 @@ export const env = {
     pushProviderEnabled: booleanFlag('PUSH_PROVIDER_ENABLED', true),
     emailProviderEnabled: booleanFlag('EMAIL_PROVIDER_ENABLED', true),
   },
+  reconciliation: {
+    relayIntervalMs:
+      nonNegativeInt('RECONCILIATION_RELAY_INTERVAL_MS', 60_000) || 60_000,
+    relayMaxAttempts:
+      nonNegativeInt('RECONCILIATION_RELAY_MAX_ATTEMPTS', 10) || 10,
+    relayUnprocessedGraceSeconds: nonNegativeInt(
+      'RECONCILIATION_RELAY_UNPROCESSED_GRACE_SECONDS',
+      300,
+    ),
+    relayLeaseSeconds:
+      nonNegativeInt('RECONCILIATION_RELAY_LEASE_SECONDS', 120) || 120,
+  },
   eventBus: {
     driver: eventBusDriver(process.env.NODE_ENV === 'test' ? 'memory' : 'redis'),
     streamKey: optional('REDIS_EVENT_STREAM') ?? 'paylink:events',

@@ -84,6 +84,14 @@ Before deployment:
 
 Never manually delete or modify production data as part of a rollback without an approved recovery plan.
 
+Migration `012` only adds reconciliation outbox/report/resolution
+tables and columns, a source-event unique index and the
+`biller_mismatch` difference type;
+older code can run against it, but it will not resolve Unknown
+payments or relay unpublished settlement intakes. Do not drop the
+intake/processed tables during rollback: they are the dedupe and
+audit evidence that prevents a second report or money movement.
+
 ## 6. Post-Rollback Actions
 
 - Notify the development team.
