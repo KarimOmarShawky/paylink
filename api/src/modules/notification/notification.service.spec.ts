@@ -49,8 +49,23 @@ const testUser = {
 
 class FakeNotificationRepo {
   notifications: Notification[] = [];
+  failCreateChannels = new Set<NotificationChannel>();
 
   async create(data: CreateNotificationRecord): Promise<Notification> {
+    if (this.failCreateChannels.has(data.channel)) {
+      throw new Error('database unavailable');
+    }
+    if (data.payment_id) {
+      const existing = this.notifications.find(
+        (n) =>
+          n.payment_id === data.payment_id &&
+          n.event_type === data.event_type &&
+          n.channel === data.channel,
+      );
+      if (existing) {
+        return { ...existing };
+      }
+    }
     const now = new Date();
     const record: Notification = {
       id: `notif-${this.notifications.length + 1}`,
@@ -594,5 +609,35 @@ describe('NotificationService', () => {
     expect(smsProvider.calls).toHaveLength(1);
     expect(pushProvider.calls).toHaveLength(1);
     expect(notificationRepo.notifications).toHaveLength(3);
+  });
+
+  it('redelivery after a partial dispatch fills only missing channels', async () => {
+    const data = {
+      userId: customer.id,
+      paymentId: '66666666-6666-4666-8666-666666666666',
+      paymentReference: 'PAY-PARTIAL-1',
+      status: PaymentNotificationStatus.Completed,
+      amount: '352.50',
+      billerName: 'ElectroCo',
+    };
+    notificationRepo.failCreateChannels.add(NotificationChannel.Email);
+
+    await expect(service.notifyPaymentResult(data)).rejects.toThrow(
+      'database unavailable',
+    );
+    expect(notificationRepo.notifications).toHaveLength(2);
+    expect(smsProvider.calls).toHaveLength(1);
+    expect(pushProvider.calls).toHaveLength(1);
+
+    notificationRepo.failCreateChannels.clear();
+    const recovered = await service.notifyPaymentResult(data);
+
+    expect(recovered.sms?.status).toBe(NotificationStatus.Sent);
+    expect(recovered.push?.status).toBe(NotificationStatus.Sent);
+    expect(recovered.email?.status).toBe(NotificationStatus.Sent);
+    expect(notificationRepo.notifications).toHaveLength(3);
+    expect(smsProvider.calls).toHaveLength(1);
+    expect(pushProvider.calls).toHaveLength(1);
+    expect(emailProvider.calls).toHaveLength(1);
   });
 });

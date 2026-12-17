@@ -11,6 +11,14 @@ services:
       DATABASE_URL: postgresql://paylink:${POSTGRES_PASSWORD:-paylink_pass}@db:5432/paylink_db
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      EVENT_BUS_DRIVER: redis
+      REDIS_EVENT_STREAM: paylink:events
+      REDIS_EVENT_GROUP: paylink-notifications
+      NOTIFICATION_MAX_RETRIES: 3
+      NOTIFICATION_RETRY_DELAY_MS: 100
+      SMS_PROVIDER_ENABLED: "true"
+      PUSH_PROVIDER_ENABLED: "true"
+      EMAIL_PROVIDER_ENABLED: "true"
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me}
       JWT_EXPIRES_IN: 1d
     depends_on:

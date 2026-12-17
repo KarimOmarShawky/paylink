@@ -1,3 +1,8 @@
+import {
+  appEventBus,
+  EventBus,
+  InMemoryEventBus,
+} from '../../lib/events/event-bus';
 import { logger } from '../../lib/logger/logger';
 import type { NotifyPaymentResultDTOType } from './notification.dto';
 import { PaymentNotificationStatus } from './notification.model';
@@ -5,33 +10,18 @@ import { PaymentNotificationStatus } from './notification.model';
 /**
  * Payment-event hook for notifications (FR-22 / FR-23, Observer pattern).
  *
- * The payments module is owned by other PRs, so this branch deliberately
- * does not edit it. Instead this file provides the subscriber interface and
- * an in-process event bus (the Observer subject). The notification module
- * subscribes itself in notification.routes.ts, which routes.ts already
- * imports, so the wiring is live as soon as the app starts.
- *
- * Remaining one-line hook for the payments owner (do it in the PR that
- * touches payments.service.ts, after the settle transaction commits --
- * never inside it, so a notification failure can never roll back money):
- *
- *   import { publishPaymentSettledFromPayment } from '../notification/notification.payment-events';
- *
- *   // createPayment, right before `return this.toDTO(settled.payment, ...)`:
- *   void publishPaymentSettledFromPayment(settled.payment);
- *
- *   // settleResolved, right before its `return this.toDTO(settled.payment, ...)`:
- *   void publishPaymentSettledFromPayment(settled.payment);
- *
- *   // createPayment rejected early return (`if (!held.shouldExecute)`):
- *   void publishPaymentSettledFromPayment(held.payment);
+ * The notification module subscribes itself in notification.routes.ts
+ * against the shared EventBus (Redis Streams in runtime, in-memory in tests).
+ * PaymentsService invokes `publishPaymentSettledFromPayment` AFTER the DB
+ * transaction commits (never inside it, so a notification or broker issue can
+ * never roll back money or block payment responses -- hard case 5).
  *
  * The helper filters non-terminal states (initiated / funds_held /
  * sent_to_biller / unknown produce no event), maps refunded-after-failure
- * to a failure notification with a clear reason, and never throws, so the
- * payment result is unaffected when a provider is down (hard case 5).
+ * to a failure notification with a clear reason, and never throws.
  * Duplicate publishes for the same payment are de-duplicated in
- * NotificationService.notifyPaymentResult.
+ * NotificationService.notifyPaymentResult and enforced by a partial unique
+ * index in 011_notification_dedupe_index.sql.
  */
 
 export interface PaymentSettledEvent {
@@ -103,44 +93,70 @@ export function toPaymentSettledEvent(
   }
 }
 
-/** Observer subject: subscribers are isolated, publish never throws. */
+export const PAYMENT_EVENT_TOPICS = {
+  [PaymentNotificationStatus.Completed]: 'PaymentCompleted',
+  [PaymentNotificationStatus.Failed]: 'PaymentFailed',
+  [PaymentNotificationStatus.Rejected]: 'PaymentRejected',
+} as const;
+
+const ALL_PAYMENT_TOPICS = Object.values(PAYMENT_EVENT_TOPICS);
+
+/**
+ * Observer subject backed by the shared EventBus (Redis Streams in runtime,
+ * in-memory in tests). Subscribers are isolated and publish never throws.
+ */
 export class PaymentEventBus {
-  private readonly subscribers = new Set<PaymentEventSubscriber>();
+  private readonly unsubscribers = new Map<
+    PaymentEventSubscriber,
+    () => void
+  >();
+
+  constructor(private readonly bus: EventBus = new InMemoryEventBus()) {}
 
   subscribe(subscriber: PaymentEventSubscriber): () => void {
-    this.subscribers.add(subscriber);
-    return () => {
-      this.subscribers.delete(subscriber);
-    };
-  }
+    const existing = this.unsubscribers.get(subscriber);
+    if (existing) {
+      return existing;
+    }
 
-  get subscriberCount(): number {
-    return this.subscribers.size;
-  }
-
-  async publishPaymentSettled(event: PaymentSettledEvent): Promise<void> {
-    const results = await Promise.allSettled(
-      [...this.subscribers].map((subscriber) =>
+    const topicUnsubs = ALL_PAYMENT_TOPICS.map((topic) =>
+      this.bus.subscribe<PaymentSettledEvent>(topic, (event) =>
         subscriber.onPaymentSettled(event),
       ),
     );
-    for (const result of results) {
-      if (result.status === 'rejected') {
-        logger.error('Payment event subscriber failed', {
-          paymentReference: event.paymentReference,
-          status: event.status,
-          error:
-            result.reason instanceof Error
-              ? result.reason.message
-              : String(result.reason),
-        });
+
+    const unsubscribe = () => {
+      for (const unsub of topicUnsubs) {
+        unsub();
       }
+      this.unsubscribers.delete(subscriber);
+    };
+
+    this.unsubscribers.set(subscriber, unsubscribe);
+    return unsubscribe;
+  }
+
+  get subscriberCount(): number {
+    return this.unsubscribers.size;
+  }
+
+  async publishPaymentSettled(event: PaymentSettledEvent): Promise<void> {
+    const topic = PAYMENT_EVENT_TOPICS[event.status];
+    try {
+      await this.bus.publish(topic, event);
+    } catch (err) {
+      logger.error('Failed to publish payment settled event', {
+        topic,
+        paymentReference: event.paymentReference,
+        status: event.status,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 }
 
 /** Process-wide bus; notification.routes.ts subscribes the notifier to it. */
-export const paymentEvents = new PaymentEventBus();
+export const paymentEvents = new PaymentEventBus(appEventBus);
 
 export function createPaymentNotificationSubscriber(
   notifier: PaymentResultNotifier,
@@ -158,13 +174,18 @@ export function createPaymentNotificationSubscriber(
           failureReason: event.failureReason,
         });
       } catch (err) {
-        // Hard case 5: provider/user lookup failure must not fail or
-        // block the payment that already settled.
+        // Hard case 5 is protected at the publish boundary: the payment
+        // has already settled and publishPaymentSettled never throws.
+        // Here the failure must propagate to the Redis consumer so the
+        // entry stays pending for XAUTOCLAIM recovery instead of being
+        // ACKed and lost. Provider failures recorded as undelivered do
+        // not throw and are ACKed normally.
         logger.error('Payment notification dispatch failed', {
           paymentReference: event.paymentReference,
           status: event.status,
           error: err instanceof Error ? err.message : String(err),
         });
+        throw err;
       }
     },
   };

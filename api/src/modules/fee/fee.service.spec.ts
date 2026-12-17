@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { logger } from '../../lib/logger/logger';
 import {
   CalculateFeeDTO,
   CreatePromotionDTO,
@@ -457,6 +458,62 @@ describe('FeeService', () => {
     await expect(
       feeService.updateRule(admin, 'rule-electricity', { isActive: true }),
     ).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it('records fee admin actions once in the DB audit log, not a duplicate logger audit', async () => {
+    const infoSpy = jest.spyOn(logger, 'info').mockImplementation(() => undefined);
+
+    try {
+      await feeService.updateRule(
+        { id: 'admin-user-1', role: 'admin' },
+        'rule-electricity',
+        { fixedAmount: '3.00' },
+      );
+      await feeService.createPromotion(
+        { id: 'admin-user-2', role: 'support' },
+        {
+          billerCode: 'ElectroCo',
+          serviceType: 'electricity',
+          startAt: '2026-12-01T00:00:00.000Z',
+          endAt: '2026-12-02T00:00:00.000Z',
+        },
+      );
+
+      expect(audit.entries).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            actorId: 'admin-user-1',
+            actorRole: 'admin',
+            action: 'fee_rule.updated',
+            entityReference: 'rule-electricity',
+          }),
+          expect.objectContaining({
+            actorId: 'admin-user-2',
+            actorRole: 'support',
+            action: 'fee_promotion.created',
+          }),
+        ]),
+      );
+      expect(infoSpy).not.toHaveBeenCalledWith(
+        'Fee rule audit',
+        expect.anything(),
+      );
+      expect(infoSpy).not.toHaveBeenCalledWith(
+        'Fee promotion audit',
+        expect.anything(),
+      );
+      // Operational logs remain.
+      expect(infoSpy).toHaveBeenCalledWith(
+        'Fee rule updated',
+        expect.objectContaining({ feeRuleId: 'rule-electricity' }),
+      );
+      expect(infoSpy).toHaveBeenCalledWith(
+        'Fee promotion created',
+        expect.objectContaining({ billerCode: 'ElectroCo' }),
+      );
+    } finally {
+      infoSpy.mockRestore();
+    }
   });
 
   it('validates DTO inputs cleanly', () => {

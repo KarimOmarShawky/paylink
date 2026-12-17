@@ -193,12 +193,21 @@ export class NotificationService implements PaymentNotificationSubject {
     const warnings: string[] = [];
     const results = new Map<NotificationChannel, NotificationDTO | null>();
 
-    await Promise.all(
+    const settled = await Promise.allSettled(
       this.observers.map(async (observer) => {
         const result = await observer.update(event, warnings);
         results.set(observer.channel, result);
       }),
     );
+    const failure = settled.find(
+      (result): result is PromiseRejectedResult =>
+        result.status === 'rejected',
+    );
+    if (failure) {
+      // Other channels may already be recorded; a redelivered event fills
+      // only the missing channels via the unique index in migration 011.
+      throw failure.reason;
+    }
 
     return { results, warnings };
   }
@@ -318,7 +327,15 @@ export class NotificationService implements PaymentNotificationSubject {
         data.paymentId,
         content.eventType,
       );
-      if (existing.length > 0) {
+      const existingChannels = new Set(
+        existing.map((notification) => notification.channel),
+      );
+      const allChannelsExist = [
+        NotificationChannel.Sms,
+        NotificationChannel.Push,
+        NotificationChannel.Email,
+      ].every((channel) => existingChannels.has(channel));
+      if (allChannelsExist) {
         const byChannel = new Map(
           existing.map((notification) => [
             notification.channel,

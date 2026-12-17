@@ -1,4 +1,4 @@
-
+import { beforeEach, describe, expect, it } from '@jest/globals';
 import {
   BalanceBucket,
   LedgerEntry,
@@ -13,6 +13,19 @@ import {
 } from './payments.model';
 import { loadPaymentConfig } from './payments.config';
 import { PaymentsService } from './payments.service';
+import {
+  createPaymentNotificationSubscriber,
+  PaymentEventBus,
+  publishPaymentSettledFromPayment,
+} from '../notification/notification.payment-events';
+import { NotificationService } from '../notification/notification.service';
+import {
+  Notification,
+  NotificationChannel,
+  NotificationEventType,
+  NotificationStatus,
+} from '../notification/notification.model';
+import { CreateNotificationRecord, RecordNotificationFailureData } from '../notification/notification.repo';
 
 const owner = { id: 'user-1', role: 'customer' };
 const otherOwner = { id: 'user-2', role: 'customer' };
@@ -803,6 +816,215 @@ describe('PaymentsService', () => {
       'ECONNRESET',
       'ETIMEDOUT',
     ]);
+  });
+
+  it('publishes notification events on completed, rejected, and resolved/refunded payments, but not on unknown or replays', async () => {
+    const published: Array<{ reference: string; status: PaymentStatus }> = [];
+    const wiredService = new PaymentsService(
+      paymentsRepo as never,
+      new FakeWalletRepo() as never,
+      ledgerRepo as never,
+      new FakeDatabase() as never,
+      () => '2.50',
+      undefined,
+      undefined,
+      undefined,
+      {},
+      async (payment) => {
+        published.push({ reference: payment.reference, status: payment.status });
+        return true;
+      },
+    );
+
+    const completed = await wiredService.createPayment(owner, 'notif-key-1', {
+      billerCode: 'electroco',
+      serviceCode: 'electricity',
+      billReference: '123456',
+      amount: '100.00',
+    });
+    expect(completed.status).toBe(PaymentStatus.Completed);
+
+    // Idempotency replay must not re-publish.
+    await wiredService.createPayment(owner, 'notif-key-1', {
+      billerCode: 'electroco',
+      serviceCode: 'electricity',
+      billReference: '123456',
+      amount: '100.00',
+    });
+
+    // Rejected payment (below minimum) must publish Rejected.
+    const rejected = await wiredService.createPayment(owner, 'notif-key-2', {
+      billerCode: 'electroco',
+      serviceCode: 'electricity',
+      billReference: '123456',
+      amount: '1.00',
+    });
+    expect(rejected.status).toBe(PaymentStatus.Rejected);
+
+    // Unknown payment must NOT publish on initial timeout, then publishes once resolved.
+    const unknown = await wiredService.createPayment(owner, 'notif-key-3', {
+      billerCode: 'electroco',
+      serviceCode: 'electricity',
+      billReference: '1239999',
+      amount: '50.00',
+    });
+    expect(unknown.status).toBe(PaymentStatus.Unknown);
+    expect(published).toEqual([
+      { reference: completed.reference, status: PaymentStatus.Completed },
+      { reference: rejected.reference, status: PaymentStatus.Rejected },
+    ]);
+
+    const resolved = await wiredService.resolveUnknown(
+      support,
+      unknown.reference,
+      'failed',
+    );
+    expect(resolved.status).toBe(PaymentStatus.Refunded);
+
+    // Duplicate resolution (e.g., repeated callback) must not re-publish.
+    await wiredService.resolveUnknown(support, unknown.reference, 'failed');
+
+    expect(published).toEqual([
+      { reference: completed.reference, status: PaymentStatus.Completed },
+      { reference: rejected.reference, status: PaymentStatus.Rejected },
+      { reference: unknown.reference, status: PaymentStatus.Refunded },
+    ]);
+  });
+
+  it('completes payment even when SMS provider is down and deduplicates repeated deliveries (Hard Case 5)', async () => {
+    const notifications: Notification[] = [];
+    const fakeNotifRepo = {
+      async create(data: CreateNotificationRecord): Promise<Notification> {
+        const record: Notification = {
+          id: `notif-${notifications.length + 1}`,
+          ...data,
+          status: NotificationStatus.Pending,
+          retry_count: 0,
+          last_error: null,
+          sent_at: null,
+          next_retry_at: null,
+          created_at: new Date(),
+          updated_at: new Date(),
+        };
+        notifications.push(record);
+        return { ...record };
+      },
+      async findByPaymentEvent(
+        paymentId: string,
+        eventType: NotificationEventType,
+      ): Promise<Notification[]> {
+        return notifications
+          .filter(
+            (n) => n.payment_id === paymentId && n.event_type === eventType,
+          )
+          .map((n) => ({ ...n }));
+      },
+      async markSent(id: string, retryCount: number): Promise<Notification | null> {
+        const found = notifications.find((n) => n.id === id);
+        if (!found) return null;
+        found.status = NotificationStatus.Sent;
+        found.retry_count = retryCount;
+        found.sent_at = new Date();
+        return { ...found };
+      },
+      async recordFailure(
+        id: string,
+        data: RecordNotificationFailureData,
+      ): Promise<Notification | null> {
+        const found = notifications.find((n) => n.id === id);
+        if (!found) return null;
+        found.status = data.status;
+        found.retry_count = data.retry_count;
+        found.last_error = data.last_error;
+        found.next_retry_at = data.next_retry_at;
+        return { ...found };
+      },
+    };
+
+    const fakeUserRepo = {
+      async findById(id: string) {
+        return {
+          id,
+          phone_number: '01001234567',
+          email: 'user@example.com',
+          full_name: 'Test User',
+        };
+      },
+    };
+
+    let pushSent = 0;
+    const notificationService = new NotificationService(
+      fakeNotifRepo as never,
+      fakeUserRepo,
+      {
+        sms: {
+          async send() {
+            throw new Error('SMS gateway unreachable');
+          },
+        },
+        push: {
+          async send() {
+            pushSent += 1;
+          },
+        },
+        email: {
+          async send() {
+            // delivered
+          },
+        },
+      },
+      { maxRetries: 3, retryDelayMs: 0 },
+      async () => undefined,
+    );
+
+    const bus = new PaymentEventBus();
+    bus.subscribe(createPaymentNotificationSubscriber(notificationService));
+
+    const wiredService = new PaymentsService(
+      paymentsRepo as never,
+      new FakeWalletRepo() as never,
+      ledgerRepo as never,
+      new FakeDatabase() as never,
+      () => '2.50',
+      undefined,
+      undefined,
+      undefined,
+      {},
+      (payment) => publishPaymentSettledFromPayment(payment, bus),
+    );
+
+    const result = await wiredService.createPayment(owner, 'hard-case-5-key', {
+      billerCode: 'electroco',
+      serviceCode: 'electricity',
+      billReference: '123456',
+      amount: '100.00',
+    });
+
+    expect(result.status).toBe(PaymentStatus.Completed);
+    expect(result.balance).toEqual({ available: '397.50', held: '0.00' });
+    expect(pushSent).toBe(1);
+
+    const smsRecord = notifications.find(
+      (n) => n.channel === NotificationChannel.Sms,
+    );
+    const pushRecord = notifications.find(
+      (n) => n.channel === NotificationChannel.Push,
+    );
+    expect(smsRecord).toMatchObject({
+      status: NotificationStatus.Undelivered,
+      retry_count: 3,
+      last_error: 'SMS gateway unreachable',
+    });
+    expect(pushRecord?.status).toBe(NotificationStatus.Sent);
+
+    // Duplicate event delivery does not re-send or duplicate notifications.
+    const storedPayment = paymentsRepo.payments.find(
+      (p) => p.reference === result.reference,
+    );
+    if (!storedPayment) throw new Error('stored payment missing');
+    await publishPaymentSettledFromPayment(storedPayment, bus);
+    expect(pushSent).toBe(1);
+    expect(notifications).toHaveLength(3);
   });
 });
 
