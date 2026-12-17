@@ -10,6 +10,30 @@ const paylink: PayLinkPaymentSnapshot[] = [
 ];
 
 describe('compareSettlement (FR-26, hard case 7)', () => {
+  it('flags Hard Case 7: settlement says paid while PayLink says failed', () => {
+    const failedPayment: PayLinkPaymentSnapshot = {
+      reference: 'pay_failed',
+      amount: '120.00',
+      status: 'failed',
+      biller_code: 'electroco',
+    };
+
+    const result = compareSettlement(
+      [{ reference: 'pay_failed', amount: '120.00', status: 'paid' }],
+      [failedPayment],
+    );
+
+    expect(result.matchedCount).toBe(0);
+    expect(result.differences).toEqual([
+      expect.objectContaining({
+        reference: 'pay_failed',
+        differenceType: 'status_mismatch',
+        settlementStatus: 'paid',
+        paylinkStatus: 'failed',
+      }),
+    ]);
+  });
+
   it('matches a paid settlement entry with a completed payment', () => {
     const result = compareSettlement(
       [{ reference: 'pay_ok', amount: '350.00', status: 'paid' }],

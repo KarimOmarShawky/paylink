@@ -30,7 +30,8 @@ export class ReconciliationService {
   async createReport(
     authUser: AuthenticatedUser,
     data: CreateReconciliationReportDTOType,
-  ): Promise<ReconciliationReportDTO> {
+    eventId?: string,
+  ): Promise<ReconciliationReportDTO | null> {
     if (authUser.role !== 'support' && authUser.role !== 'admin') {
       throw new AppError(
         'Only support or admin can run reconciliation',
@@ -46,6 +47,9 @@ export class ReconciliationService {
     const result = compareSettlement(data.entries, payments);
 
     const report = await this.database.transaction(async (client) => {
+      if (eventId && !(await this.repository.markEventProcessed(client, eventId))) {
+        return null;
+      }
       const created = await this.repository.createReport(client, {
         billerCode,
         settlementDate: data.settlementDate,
@@ -76,13 +80,13 @@ export class ReconciliationService {
       return created;
     });
 
-    return this.toDTO(report, result.differences);
+    return report ? this.toDTO(report, result.differences) : null;
   }
 
   async getReport(
     authUser: AuthenticatedUser,
     id: string,
-  ): Promise<ReconciliationReportDTO> {
+  ): Promise<ReconciliationReportDTO | null> {
     this.assertStaff(authUser);
     const found = await this.repository.findReport(id);
     if (!found) {

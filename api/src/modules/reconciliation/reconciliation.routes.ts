@@ -1,4 +1,4 @@
-import { Router } from 'express';
+﻿import { Router } from 'express';
 import {
   requireAuth,
   requireRole,
@@ -7,22 +7,26 @@ import { Database } from '../../lib/db';
 import { AuditRepository } from '../audit/audit.repo';
 import { AuditService } from '../audit/audit.service';
 import { ReconciliationController } from './reconciliation.controller';
+import { registerReconciliationConsumer } from './reconciliation.consumer';
 import { ReconciliationRepository } from './reconciliation.repo';
 import { ReconciliationService } from './reconciliation.service';
 
 const database = Database.getInstance();
+const reconciliationRepository = new ReconciliationRepository(database.getPool());
 const reconciliationService = new ReconciliationService(
-  new ReconciliationRepository(database.getPool()),
+  reconciliationRepository,
   database,
   new AuditService(new AuditRepository(database.getPool())),
 );
+
+registerReconciliationConsumer(reconciliationService);
+
 const reconciliationController = new ReconciliationController(
   reconciliationService,
-);
+ );
 
 export const reconciliationRoutes = Router();
 
-// Settlement data and difference reports are staff-only.
 reconciliationRoutes.post(
   '/reports',
   requireAuth,

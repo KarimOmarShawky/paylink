@@ -34,6 +34,17 @@ const REPORT_COLUMNS = `
 export class ReconciliationRepository {
   constructor(private readonly db: Pool) {}
 
+  async markEventProcessed(client: PoolClient, eventId: string): Promise<boolean> {
+    const result = await client.query(
+      `INSERT INTO reconciliation_processed_events (event_id)
+       VALUES ($1::uuid)
+       ON CONFLICT (event_id) DO NOTHING
+       RETURNING event_id`,
+      [eventId],
+    );
+    return result.rowCount === 1;
+  }
+
   // PayLink side of one report: every payment the settlement file
   // names (whatever day it was created), plus completed payments
   // created on the settlement date (Africa/Cairo) for this biller,
