@@ -14,6 +14,17 @@ export interface EventBus {
 
 export type StreamEntry = [id: string, fields: string[] | null];
 export type StreamReadResponse = [key: string, items: StreamEntry[]][] | null;
+export type StreamPendingEntry = [
+  id: string,
+  consumer: string,
+  idleMs: number,
+  deliveryCount: number,
+];
+export type StreamAutoClaimResponse = [
+  nextCursor: string,
+  entries: StreamEntry[],
+  deletedIds?: string[],
+];
 
 export interface RedisStreamClient {
   xadd(key: string, id: string, ...args: string[]): Promise<string | null>;
@@ -37,6 +48,23 @@ export interface RedisStreamClient {
     id: string,
   ): Promise<StreamReadResponse>;
   xack(key: string, group: string, ...ids: string[]): Promise<number>;
+  xpending(
+    key: string,
+    group: string,
+    start: string,
+    end: string,
+    count: number,
+    consumer?: string,
+  ): Promise<StreamPendingEntry[]>;
+  xautoclaim(
+    key: string,
+    group: string,
+    consumer: string,
+    minIdleMs: number,
+    start: string,
+    countToken: 'COUNT',
+    count: number,
+  ): Promise<StreamAutoClaimResponse>;
   duplicate?(): RedisStreamClient;
   disconnect?(): void;
   quit?(): Promise<unknown>;
@@ -48,6 +76,10 @@ export interface RedisStreamEventBusOptions {
   consumerName: string;
   blockMs?: number;
   batchSize?: number;
+  pendingMinIdleMs?: number;
+  pendingClaimIntervalMs?: number;
+  maxDeliveryAttempts?: number;
+  deadLetterStreamKey?: string;
   fallbackOnPublishError?: boolean;
 }
 
@@ -96,23 +128,35 @@ class HandlerRegistry {
       subscribers.map((handler) => Promise.resolve(handler(payload))),
     );
 
-    for (const result of results) {
-      if (result.status === 'rejected') {
-        logger.error('Event bus subscriber failed', {
-          eventType,
-          error:
-            result.reason instanceof Error
-              ? result.reason.message
-              : String(result.reason),
-        });
-      }
+    const failures = results.filter(
+      (result): result is PromiseRejectedResult =>
+        result.status === 'rejected',
+    );
+    for (const result of failures) {
+      logger.error('Event bus subscriber failed', {
+        eventType,
+        error:
+          result.reason instanceof Error
+            ? result.reason.message
+            : String(result.reason),
+      });
+    }
+    if (failures.length > 0) {
+      // Callers that need at-least-once delivery (the Redis consumer) must
+      // see the failure so they do not ACK. Publish-side callers that must
+      // never fail a payment already catch at their boundary.
+      throw new Error(
+        `${failures.length} event subscriber(s) failed for ${eventType}`,
+        { cause: failures[0]?.reason },
+      );
     }
   }
 }
 
 /**
  * In-memory EventBus used in Jest tests and when EVENT_BUS_DRIVER=memory.
- * Subscriber failures are isolated and never thrown back to publishers.
+ * Every subscriber runs even if another fails; the failure is then thrown
+ * so delivery-owning callers can retry instead of silently dropping it.
  */
 export class InMemoryEventBus implements EventBus {
   private readonly registry = new HandlerRegistry();
@@ -155,6 +199,14 @@ function parseStreamFields(fields: string[] | null): Record<string, string> {
   return parsed;
 }
 
+function errorMessage(err: unknown): string {
+  if (err instanceof Error) {
+    const cause = (err as Error & { cause?: unknown }).cause;
+    return cause ? `${err.message}: ${errorMessage(cause)}` : err.message;
+  }
+  return String(err);
+}
+
 function isBusyGroupError(err: unknown): boolean {
   return err instanceof Error && err.message.includes('BUSYGROUP');
 }
@@ -163,18 +215,27 @@ function isBusyGroupError(err: unknown): boolean {
  * Redis Streams EventBus / Broker (ADR-002).
  *
  * Publishers append events with XADD; a background consumer group reads
- * via XREADGROUP and acknowledges processed entries with XACK. If Redis is
- * temporarily unreachable on publish, it falls back to in-process dispatch
- * so critical payment flows and notifications remain resilient.
+ * via XREADGROUP and acknowledges an entry only after dispatch succeeds
+ * (or after it is safely dead-lettered). Failed entries stay pending and
+ * are recovered with XAUTOCLAIM after an idle timeout; entries that keep
+ * failing are moved to a dead-letter stream after a bounded number of
+ * deliveries. If Redis is temporarily unreachable on publish, it falls
+ * back to in-process dispatch so payment flows remain resilient.
  */
 export class RedisStreamEventBus implements EventBus {
   private readonly registry = new HandlerRegistry();
   private readonly blockMs: number;
   private readonly batchSize: number;
+  private readonly pendingMinIdleMs: number;
+  private readonly pendingClaimIntervalMs: number;
+  private readonly maxDeliveryAttempts: number;
+  private readonly deadLetterStreamKey: string;
   private readonly fallbackOnPublishError: boolean;
   private consumerClient: RedisStreamClient | null = null;
   private loopPromise: Promise<void> | null = null;
   private running = false;
+  private pendingCursor = '0-0';
+  private lastPendingClaimAt = 0;
 
   constructor(
     private readonly client: RedisStreamClient,
@@ -182,6 +243,16 @@ export class RedisStreamEventBus implements EventBus {
   ) {
     this.blockMs = options.blockMs ?? 2000;
     this.batchSize = options.batchSize ?? 20;
+    this.pendingMinIdleMs = options.pendingMinIdleMs ?? 30_000;
+    this.pendingClaimIntervalMs =
+      options.pendingClaimIntervalMs ??
+      Math.max(100, Math.min(this.pendingMinIdleMs, 5_000));
+    this.maxDeliveryAttempts = Math.max(
+      1,
+      options.maxDeliveryAttempts ?? 5,
+    );
+    this.deadLetterStreamKey =
+      options.deadLetterStreamKey ?? `${options.streamKey}:dead-letter`;
     this.fallbackOnPublishError = options.fallbackOnPublishError ?? true;
   }
 
@@ -201,7 +272,10 @@ export class RedisStreamEventBus implements EventBus {
         'CREATE',
         this.options.streamKey,
         this.options.consumerGroup,
-        '0',
+        // New groups start at the tail: old stream entries are not
+        // replayed as fresh notifications. BUSYGROUP (existing group)
+        // is ignored below, so existing pending entries are preserved.
+        '$',
         'MKSTREAM',
       );
     } catch (err) {
@@ -261,37 +335,157 @@ export class RedisStreamEventBus implements EventBus {
       return 0;
     }
 
-    let processed = 0;
+    let completed = 0;
     for (const [, entries] of response) {
       for (const [messageId, rawFields] of entries) {
-        await this.processEntry(streamClient, messageId, rawFields);
-        processed += 1;
+        if (await this.processEntry(streamClient, messageId, rawFields)) {
+          completed += 1;
+        }
       }
     }
 
-    return processed;
+    return completed;
   }
 
+  /**
+   * Recover pending entries whose consumer died or whose processing
+   * failed. XAUTOCLAIM only takes entries idle for at least
+   * pendingMinIdleMs, so a live consumer is not stolen from mid-flight.
+   * Returns how many claimed entries completed (ACKed or dead-lettered);
+   * failures stay pending for a later claim.
+   */
+  async recoverPendingOnce(
+    streamClient: RedisStreamClient = this.consumerClient ?? this.client,
+  ): Promise<number> {
+    const [nextCursor, entries, deletedIds] = await streamClient.xautoclaim(
+      this.options.streamKey,
+      this.options.consumerGroup,
+      this.options.consumerName,
+      this.pendingMinIdleMs,
+      this.pendingCursor,
+      'COUNT',
+      this.batchSize,
+    );
+    this.pendingCursor = nextCursor || '0-0';
+    this.lastPendingClaimAt = Date.now();
+
+    let completed = 0;
+    // Entries deleted from the stream while pending can never be
+    // processed; ACK them so they do not stay pending forever.
+    const deleted = (deletedIds ?? []).filter(Boolean);
+    if (deleted.length > 0) {
+      await streamClient.xack(
+        this.options.streamKey,
+        this.options.consumerGroup,
+        ...deleted,
+      );
+      completed += deleted.length;
+    }
+
+    for (const [messageId, rawFields] of entries ?? []) {
+      if (await this.processEntry(streamClient, messageId, rawFields)) {
+        completed += 1;
+      }
+    }
+
+    return completed;
+  }
+
+  private async deliveryCount(
+    streamClient: RedisStreamClient,
+    messageId: string,
+  ): Promise<number> {
+    try {
+      const pending = await streamClient.xpending(
+        this.options.streamKey,
+        this.options.consumerGroup,
+        messageId,
+        messageId,
+        1,
+        this.options.consumerName,
+      );
+      return pending[0]?.[3] ?? 1;
+    } catch {
+      // If the count cannot be read, keep the entry pending rather than
+      // dead-lettering on a guess.
+      return 1;
+    }
+  }
+
+  private async deadLetter(
+    streamClient: RedisStreamClient,
+    messageId: string,
+    rawFields: string[] | null,
+    reason: string,
+    deliveryCount: number,
+  ): Promise<boolean> {
+    try {
+      await streamClient.xadd(
+        this.deadLetterStreamKey,
+        '*',
+        'originalStream',
+        this.options.streamKey,
+        'originalMessageId',
+        messageId,
+        'consumerGroup',
+        this.options.consumerGroup,
+        'deliveryCount',
+        String(deliveryCount),
+        'reason',
+        reason,
+        'fields',
+        JSON.stringify(rawFields ?? []),
+        'deadLetteredAt',
+        new Date().toISOString(),
+      );
+    } catch (err) {
+      logger.error('Failed to dead-letter Redis Stream event entry', {
+        streamKey: this.options.streamKey,
+        deadLetterStreamKey: this.deadLetterStreamKey,
+        messageId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+
+    await streamClient.xack(
+      this.options.streamKey,
+      this.options.consumerGroup,
+      messageId,
+    );
+    logger.error('Redis Stream event entry dead-lettered', {
+      streamKey: this.options.streamKey,
+      deadLetterStreamKey: this.deadLetterStreamKey,
+      messageId,
+      deliveryCount,
+      reason,
+    });
+    return true;
+  }
+
+  /**
+   * Returns true only when the entry is finished: dispatch succeeded and
+   * was ACKed, or it was dead-lettered and ACKed. A processing failure
+   * returns false and deliberately does not ACK, leaving the entry
+   * pending for XAUTOCLAIM recovery.
+   */
   private async processEntry(
     streamClient: RedisStreamClient,
     messageId: string,
     rawFields: string[] | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const fields = parseStreamFields(rawFields);
     const eventType = fields.eventType;
     const rawPayload = fields.payload;
 
     if (!eventType || !rawPayload) {
-      logger.error('Malformed Redis Stream event entry acknowledged and skipped', {
-        streamKey: this.options.streamKey,
+      return this.deadLetter(
+        streamClient,
         messageId,
-      });
-      await streamClient.xack(
-        this.options.streamKey,
-        this.options.consumerGroup,
-        messageId,
+        rawFields,
+        'Malformed Redis Stream event entry',
+        await this.deliveryCount(streamClient, messageId),
       );
-      return;
     }
 
     try {
@@ -303,19 +497,34 @@ export class RedisStreamEventBus implements EventBus {
 
       await this.registry.dispatch(eventType, payload);
     } catch (err) {
+      const message = errorMessage(err);
+      const deliveries = await this.deliveryCount(streamClient, messageId);
       logger.error('Failed to process Redis Stream event entry', {
         streamKey: this.options.streamKey,
         messageId,
         eventType,
-        error: err instanceof Error ? err.message : String(err),
+        deliveryCount: deliveries,
+        maxDeliveryAttempts: this.maxDeliveryAttempts,
+        error: message,
       });
-    } finally {
-      await streamClient.xack(
-        this.options.streamKey,
-        this.options.consumerGroup,
-        messageId,
-      );
+      if (deliveries >= this.maxDeliveryAttempts) {
+        return this.deadLetter(
+          streamClient,
+          messageId,
+          rawFields,
+          message,
+          deliveries,
+        );
+      }
+      return false;
     }
+
+    await streamClient.xack(
+      this.options.streamKey,
+      this.options.consumerGroup,
+      messageId,
+    );
+    return true;
   }
 
   async start(): Promise<void> {
@@ -341,14 +550,15 @@ export class RedisStreamEventBus implements EventBus {
   }
 
   private async runConsumerLoop(reader: RedisStreamClient): Promise<void> {
-    let readId: '0' | '>' = '0';
-
     while (this.running) {
       try {
-        const count = await this.consumeOnce(readId, reader);
-        if (readId === '0' && count === 0) {
-          readId = '>';
+        if (
+          Date.now() - this.lastPendingClaimAt >=
+          this.pendingClaimIntervalMs
+        ) {
+          await this.recoverPendingOnce(reader);
         }
+        await this.consumeOnce('>', reader);
       } catch (err) {
         if (!this.running) {
           break;
@@ -404,6 +614,9 @@ export function createRedisStreamEventBus(
     consumerName: env.eventBus.consumerName,
     blockMs: env.eventBus.blockMs,
     batchSize: env.eventBus.batchSize,
+    pendingMinIdleMs: env.eventBus.pendingMinIdleMs,
+    maxDeliveryAttempts: env.eventBus.maxDeliveryAttempts,
+    deadLetterStreamKey: env.eventBus.deadLetterStreamKey,
   });
 }
 

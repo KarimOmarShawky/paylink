@@ -341,7 +341,11 @@ export abstract class BaseChannelNotificationObserver
       warnings.push(
         `${this.channel.toUpperCase()} notification could not be dispatched: ${reason}`,
       );
-      return null;
+      // Provider failures are recorded as failed/undelivered above and do
+      // not reach here. An unexpected dispatch/DB failure must propagate
+      // so the Redis Streams entry stays pending for recovery instead of
+      // being ACKed and lost.
+      throw err;
     }
   }
 }

@@ -35,9 +35,3 @@ CREATE INDEX idx_notifications_payment_id
 CREATE INDEX idx_notifications_status_retry
     ON notifications (status, next_retry_at)
     WHERE status IN ('pending', 'failed');
-
--- Prevent duplicate notifications for the same payment event + channel
--- even under concurrent deliveries or Redis Stream consumer redeliveries.
-CREATE UNIQUE INDEX uq_notifications_payment_event_channel
-    ON notifications (payment_id, event_type, channel)
-    WHERE payment_id IS NOT NULL;

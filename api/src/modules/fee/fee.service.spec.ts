@@ -460,7 +460,7 @@ describe('FeeService', () => {
     ).rejects.toMatchObject({ statusCode: 409 });
   });
 
-  it('records audit logs with actorId when admin updates a rule or creates a promotion', async () => {
+  it('records fee admin actions once in the DB audit log, not a duplicate logger audit', async () => {
     const infoSpy = jest.spyOn(logger, 'info').mockImplementation(() => undefined);
 
     try {
@@ -468,41 +468,48 @@ describe('FeeService', () => {
         { id: 'admin-user-1', role: 'admin' },
         'rule-electricity',
         { fixedAmount: '3.00' },
-        'admin-user-1',
       );
-
-      expect(infoSpy).toHaveBeenCalledWith(
-        'Fee rule audit',
-        expect.objectContaining({
-          action: 'FEE_RULE_UPDATED',
-          actorId: 'admin-user-1',
-          actorRole: 'admin',
-          feeRuleId: 'rule-electricity',
-          before: expect.objectContaining({ fixedAmount: '2.50' }),
-          after: expect.objectContaining({ fixedAmount: '3.00' }),
-        }),
-      );
-
       await feeService.createPromotion(
-        { id: 'admin-user-2', role: 'admin' },
+        { id: 'admin-user-2', role: 'support' },
         {
           billerCode: 'ElectroCo',
           serviceType: 'electricity',
           startAt: '2026-12-01T00:00:00.000Z',
           endAt: '2026-12-02T00:00:00.000Z',
         },
-        'admin-user-2',
       );
 
-      expect(infoSpy).toHaveBeenCalledWith(
+      expect(audit.entries).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            actorId: 'admin-user-1',
+            actorRole: 'admin',
+            action: 'fee_rule.updated',
+            entityReference: 'rule-electricity',
+          }),
+          expect.objectContaining({
+            actorId: 'admin-user-2',
+            actorRole: 'support',
+            action: 'fee_promotion.created',
+          }),
+        ]),
+      );
+      expect(infoSpy).not.toHaveBeenCalledWith(
+        'Fee rule audit',
+        expect.anything(),
+      );
+      expect(infoSpy).not.toHaveBeenCalledWith(
         'Fee promotion audit',
-        expect.objectContaining({
-          action: 'FEE_PROMOTION_CREATED',
-          actorId: 'admin-user-2',
-          actorRole: 'admin',
-          billerCode: 'ElectroCo',
-          serviceType: 'electricity',
-        }),
+        expect.anything(),
+      );
+      // Operational logs remain.
+      expect(infoSpy).toHaveBeenCalledWith(
+        'Fee rule updated',
+        expect.objectContaining({ feeRuleId: 'rule-electricity' }),
+      );
+      expect(infoSpy).toHaveBeenCalledWith(
+        'Fee promotion created',
+        expect.objectContaining({ billerCode: 'ElectroCo' }),
       );
     } finally {
       infoSpy.mockRestore();

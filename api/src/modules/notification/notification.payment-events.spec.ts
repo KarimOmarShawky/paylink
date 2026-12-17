@@ -114,6 +114,23 @@ describe('payment notification events (FR-22/FR-23)', () => {
     ).resolves.toBe(true);
   });
 
+  it('propagates dispatch failure to the consumer so the entry stays pending', async () => {
+    const subscriber = createPaymentNotificationSubscriber({
+      notifyPaymentResult: async () => {
+        throw new Error('database unavailable');
+      },
+    });
+
+    await expect(
+      subscriber.onPaymentSettled({
+        userId: payment.user_id,
+        paymentId: payment.id,
+        paymentReference: payment.reference,
+        status: PaymentNotificationStatus.Completed,
+      }),
+    ).rejects.toThrow('database unavailable');
+  });
+
   it('unsubscribe stops delivery', async () => {
     const bus = new PaymentEventBus();
     const subscriber = { onPaymentSettled: jest.fn(async () => undefined) };
@@ -155,6 +172,12 @@ describe('payment notification events (FR-22/FR-23)', () => {
       async xack(_key, _group, ...ids) {
         acked.push(...ids);
         return ids.length;
+      },
+      async xpending() {
+        return [];
+      },
+      async xautoclaim() {
+        return ['0-0', [], []];
       },
     };
 

@@ -72,7 +72,7 @@ export class FeeController {
       const params = parse(FeeRuleParamsDTO, req.params);
       const data = parse(UpdateFeeRuleDTO, req.body);
       if (!req.user) throw new AppError('Authentication token is required', 401);
-      const updated = await this.feeService.updateRule(req.user, params.id, data, req.user.id);
+      const updated = await this.feeService.updateRule(req.user, params.id, data);
 
       res.status(200).json(updated);
     } catch (err) {
@@ -103,7 +103,7 @@ export class FeeController {
     try {
       const data = parse(CreatePromotionDTO, req.body);
       if (!req.user) throw new AppError('Authentication token is required', 401);
-      const promotion = await this.feeService.createPromotion(req.user, data, req.user.id);
+      const promotion = await this.feeService.createPromotion(req.user, data);
       res.status(201).json(promotion);
     } catch (err) {
       next(err);

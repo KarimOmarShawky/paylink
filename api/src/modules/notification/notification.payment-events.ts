@@ -21,7 +21,7 @@ import { PaymentNotificationStatus } from './notification.model';
  * to a failure notification with a clear reason, and never throws.
  * Duplicate publishes for the same payment are de-duplicated in
  * NotificationService.notifyPaymentResult and enforced by a partial unique
- * index in 007_notification.sql.
+ * index in 011_notification_dedupe_index.sql.
  */
 
 export interface PaymentSettledEvent {
@@ -174,13 +174,18 @@ export function createPaymentNotificationSubscriber(
           failureReason: event.failureReason,
         });
       } catch (err) {
-        // Hard case 5: provider/user lookup failure must not fail or
-        // block the payment that already settled.
+        // Hard case 5 is protected at the publish boundary: the payment
+        // has already settled and publishPaymentSettled never throws.
+        // Here the failure must propagate to the Redis consumer so the
+        // entry stays pending for XAUTOCLAIM recovery instead of being
+        // ACKed and lost. Provider failures recorded as undelivered do
+        // not throw and are ACKed normally.
         logger.error('Payment notification dispatch failed', {
           paymentReference: event.paymentReference,
           status: event.status,
           error: err instanceof Error ? err.message : String(err),
         });
+        throw err;
       }
     },
   };

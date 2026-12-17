@@ -294,7 +294,6 @@ export class FeeService {
     actor: { id: string; role: string },
     id: string,
     data: UpdateFeeRuleDTOType,
-    actorId?: string,
   ): Promise<FeeRuleDTO> {
     const { database, auditWriter } = this.requireAudit();
     const existing = await this.feeRepository.findRuleById(id);
@@ -391,39 +390,6 @@ export class FeeService {
       throw new AppError('Fee rule not found', 404);
     }
 
-    logger.info('Fee rule audit', {
-      action: 'FEE_RULE_UPDATED',
-      actorId: actorId ?? null,
-      actorRole: actorId ? 'admin' : 'system',
-      reason: 'Admin updated fee rule',
-      timestamp: new Date().toISOString(),
-      feeRuleId: updated.id,
-      serviceType: updated.service_type,
-      billerCode: updated.biller_code,
-      before: {
-        feeModel: existing.fee_model,
-        fixedAmount: existing.fixed_amount,
-        percentageRate: existing.percentage_rate,
-        minFee: existing.min_fee,
-        tierThreshold: existing.tier_threshold,
-        lowerTierFee: existing.lower_tier_fee,
-        upperTierFee: existing.upper_tier_fee,
-        commissionRate: existing.commission_rate,
-        isActive: existing.is_active,
-      },
-      after: {
-        feeModel: updated.fee_model,
-        fixedAmount: updated.fixed_amount,
-        percentageRate: updated.percentage_rate,
-        minFee: updated.min_fee,
-        tierThreshold: updated.tier_threshold,
-        lowerTierFee: updated.lower_tier_fee,
-        upperTierFee: updated.upper_tier_fee,
-        commissionRate: updated.commission_rate,
-        isActive: updated.is_active,
-      },
-    });
-    
     logger.info('Fee rule updated', {
       feeRuleId: updated.id,
       serviceType: updated.service_type,
@@ -441,7 +407,6 @@ export class FeeService {
   async createPromotion(
     actor: { id: string; role: string },
     data: CreatePromotionDTOType,
-    actorId?: string,
   ): Promise<FeePromotionDTO> {
     const { database, auditWriter } = this.requireAudit();
     const promotion = await database.transaction(async (client) => {
@@ -470,20 +435,6 @@ export class FeeService {
         },
       });
       return created;
-    });
-
-    logger.info('Fee promotion audit', {
-      action: 'FEE_PROMOTION_CREATED',
-      actorId: actorId ?? null,
-      actorRole: actorId ? 'admin' : 'system',
-      reason: 'Admin created fee promotion',
-      timestamp: new Date().toISOString(),
-      promotionId: promotion.id,
-      billerCode: promotion.biller_code,
-      serviceType: promotion.service_type,
-      startAt: promotion.start_at,
-      endAt: promotion.end_at,
-      isActive: promotion.is_active,
     });
 
     logger.info('Fee promotion created', {
