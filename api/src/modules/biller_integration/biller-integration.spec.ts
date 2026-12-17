@@ -93,6 +93,26 @@ describe('ElectroCo adapter (v2: piastres + HMAC)', () => {
     expect(res).toMatchObject({ status: 'completed', providerReference: 'P-1', billerCode: 'ELECTROCO' });
   });
 
+  it('surfaces ElectroCo v2 invalid/missing signature rejection (401)', async () => {
+    // Brief 2.4: signing is an ElectroCo v2 requirement. The mock
+    // returns this shape when x-signature is absent or does not match
+    // the exact request body; the adapter must not treat it as a
+    // completed/failed payment result.
+    fetchMock.mockResolvedValueOnce(
+      json({ status: 'failed', error_code: 'BAD_SIGNATURE', message: 'Invalid x-signature' }, 401),
+    );
+    await expect(adapter.pay(payReq)).rejects.toMatchObject({
+      providerCode: 'HTTP_401',
+      cause: expect.objectContaining({ error_code: 'BAD_SIGNATURE' }),
+    });
+    fetchMock.mockResolvedValueOnce(
+      json({ status: 'failed', error_code: 'BAD_SIGNATURE', message: 'Invalid x-signature' }, 401),
+    );
+    await expect(
+      adapter.inquire({ accountReference: '1', serviceType: 'electricity', clientReference: 'c' }),
+    ).rejects.toMatchObject({ providerCode: 'HTTP_401' });
+  });
+
   it('maps failed / pending / unknown statuses', async () => {
     fetchMock.mockResolvedValueOnce(json({ status: 'rejected', error_code: 'E1' }));
     expect((await adapter.pay(payReq)).status).toBe('failed');
