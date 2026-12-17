@@ -5,8 +5,19 @@ import { logger } from '../logger/logger';
 
 export type EventHandler<T = unknown> = (payload: T) => Promise<void> | void;
 
+export interface PublishOptions {
+  // Durable publishes must reach the broker: the consumer group is
+  // created before XADD and a broker failure is thrown to the caller
+  // instead of being hidden by in-process fallback dispatch.
+  durable?: boolean;
+}
+
 export interface EventBus {
-  publish<T>(eventType: string, payload: T): Promise<void>;
+  publish<T>(
+    eventType: string,
+    payload: T,
+    options?: PublishOptions,
+  ): Promise<void>;
   subscribe<T>(eventType: string, handler: EventHandler<T>): () => void;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -81,6 +92,7 @@ export interface RedisStreamEventBusOptions {
   maxDeliveryAttempts?: number;
   deadLetterStreamKey?: string;
   fallbackOnPublishError?: boolean;
+  groupInitTimeoutMs?: number;
 }
 
 class HandlerRegistry {
@@ -169,7 +181,11 @@ export class InMemoryEventBus implements EventBus {
     return this.registry.count(eventType);
   }
 
-  async publish<T>(eventType: string, payload: T): Promise<void> {
+  async publish<T>(
+    eventType: string,
+    payload: T,
+    _options?: PublishOptions,
+  ): Promise<void> {
     await this.registry.dispatch(eventType, payload);
   }
 
@@ -231,6 +247,7 @@ export class RedisStreamEventBus implements EventBus {
   private readonly maxDeliveryAttempts: number;
   private readonly deadLetterStreamKey: string;
   private readonly fallbackOnPublishError: boolean;
+  private readonly groupInitTimeoutMs: number;
   private consumerClient: RedisStreamClient | null = null;
   private loopPromise: Promise<void> | null = null;
   private running = false;
@@ -254,6 +271,7 @@ export class RedisStreamEventBus implements EventBus {
     this.deadLetterStreamKey =
       options.deadLetterStreamKey ?? `${options.streamKey}:dead-letter`;
     this.fallbackOnPublishError = options.fallbackOnPublishError ?? true;
+    this.groupInitTimeoutMs = options.groupInitTimeoutMs ?? 5_000;
   }
 
   subscribe<T>(eventType: string, handler: EventHandler<T>): () => void {
@@ -268,16 +286,33 @@ export class RedisStreamEventBus implements EventBus {
     streamClient: RedisStreamClient = this.client,
   ): Promise<void> {
     try {
-      await streamClient.xgroup(
-        'CREATE',
-        this.options.streamKey,
-        this.options.consumerGroup,
-        // New groups start at the tail: old stream entries are not
-        // replayed as fresh notifications. BUSYGROUP (existing group)
-        // is ignored below, so existing pending entries are preserved.
-        '$',
-        'MKSTREAM',
-      );
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          streamClient.xgroup(
+            'CREATE',
+            this.options.streamKey,
+            this.options.consumerGroup,
+            // New groups start at the tail: old stream entries are not
+            // replayed as fresh notifications. BUSYGROUP (existing
+            // group) is ignored below, so pending entries survive.
+            '$',
+            'MKSTREAM',
+          ),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(
+                  new Error('Timed out creating Redis consumer group'),
+                ),
+              this.groupInitTimeoutMs,
+            );
+            timer.unref();
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     } catch (err) {
       if (!isBusyGroupError(err)) {
         throw err;
@@ -285,8 +320,18 @@ export class RedisStreamEventBus implements EventBus {
     }
   }
 
-  async publish<T>(eventType: string, payload: T): Promise<void> {
+  async publish<T>(
+    eventType: string,
+    payload: T,
+    options?: PublishOptions,
+  ): Promise<void> {
     try {
+      if (options?.durable) {
+        // A group created after XADD starts at '$' and would skip this
+        // entry forever, so durable events create/confirm the group
+        // before appending. BUSYGROUP is handled inside.
+        await this.ensureConsumerGroup();
+      }
       const serialized = JSON.stringify({
         eventType,
         payload,
@@ -308,6 +353,12 @@ export class RedisStreamEventBus implements EventBus {
         error: err instanceof Error ? err.message : String(err),
       });
 
+      if (options?.durable) {
+        // The caller owns a durable outbox/intake record and must know
+        // the broker did not accept the event so it can retry/relay it.
+        // In-process dispatch here would falsely mark it published.
+        throw err;
+      }
       if (this.fallbackOnPublishError) {
         await this.registry.dispatch(eventType, payload);
       }
@@ -536,9 +587,11 @@ export class RedisStreamEventBus implements EventBus {
     const reader = this.client.duplicate ? this.client.duplicate() : this.client;
     this.consumerClient = reader;
 
+    let groupError: unknown;
     try {
       await this.ensureConsumerGroup(reader);
     } catch (err) {
+      groupError = err;
       logger.error('Failed to initialize Redis Stream consumer group', {
         streamKey: this.options.streamKey,
         consumerGroup: this.options.consumerGroup,
@@ -547,6 +600,12 @@ export class RedisStreamEventBus implements EventBus {
     }
 
     this.loopPromise = this.runConsumerLoop(reader);
+    if (groupError) {
+      // main.ts awaits start() before accepting HTTP traffic and logs
+      // this failure; the loop keeps retrying NOGROUP recovery and
+      // durable publishes re-ensure the group before XADD.
+      throw groupError;
+    }
   }
 
   private async runConsumerLoop(reader: RedisStreamClient): Promise<void> {

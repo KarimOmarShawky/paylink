@@ -1,4 +1,4 @@
-// FR-26: daily reconciliation against a biller settlement file.
+// FR-26: daily reconciliation against one biller's settlement file.
 export type SettlementStatus = 'paid' | 'failed';
 
 export interface SettlementEntry {
@@ -21,7 +21,8 @@ export type DifferenceType =
   | 'missing_from_settlement'
   | 'amount_mismatch'
   | 'status_mismatch'
-  | 'duplicate_in_settlement';
+  | 'duplicate_in_settlement'
+  | 'biller_mismatch';
 
 export interface ReconciliationDifference {
   reference: string;
@@ -33,10 +34,22 @@ export interface ReconciliationDifference {
   detail: string;
 }
 
+// An Unknown payment the settlement evidence can settle under brief
+// 2.5: paid -> Completed; failed, or absent from the complete daily
+// file for its biller/date scope -> Failed (then Refunded by the
+// payment lifecycle when the hold is released).
+export interface ReconciliationResolutionCandidate {
+  reference: string;
+  outcome: 'completed' | 'failed';
+  reason: 'settlement_paid' | 'settlement_failed' | 'missing_from_settlement';
+  settlementAmount?: string;
+}
+
 export interface ReconciliationResult {
   settlementCount: number;
   matchedCount: number;
   differences: ReconciliationDifference[];
+  resolutions: ReconciliationResolutionCandidate[];
 }
 
 export interface ReconciliationReportDTO {
@@ -46,6 +59,7 @@ export interface ReconciliationReportDTO {
   createdBy: string | null;
   settlementCount: number;
   matchedCount: number;
+  resolvedCount: number;
   differenceCount: number;
   differences: ReconciliationDifference[];
   createdAt: Date;

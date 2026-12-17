@@ -124,8 +124,11 @@ export class PaymentsRepository {
     return result.rows[0] ?? null;
   }
 
-  async findByReference(reference: string): Promise<Payment | null> {
-    const result = await this.db.query<Payment>(
+  async findByReference(
+    reference: string,
+    executor: DbExecutor = this.db,
+  ): Promise<Payment | null> {
+    const result = await executor.query<Payment>(
       `
         SELECT ${PAYMENT_COLUMNS}
         FROM payments
