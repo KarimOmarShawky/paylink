@@ -84,54 +84,32 @@ function signatureOk(rawBody, provided) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-// ---------------- ElectroCo: REST/JSON v1 (EGP) & v2 (piastres, signed) ----------------
+// ---------------- ElectroCo: REST/JSON v2, piastres, signed ----------------
 async function electroco(req, res, rawBody) {
+  if (!signatureOk(rawBody, req.headers['x-signature'])) {
+    return sendJson(res, 401, { status: 'failed', error_code: 'BAD_SIGNATURE', message: 'Invalid x-signature' });
+  }
   let body;
-  try { body = JSON.parse(rawBody || '{}'); } catch {
-    return sendJson(res, 400, { status: 'failed', error_code: 'BAD_JSON' });
-  }
+  try { body = JSON.parse(rawBody || '{}'); } catch { return sendJson(res, 400, { status: 'failed', error_code: 'BAD_JSON' }); }
 
-  const isV2 = typeof req.url === 'string' && req.url.startsWith('/v2/');
-  const isV1 = typeof req.url === 'string' && req.url.startsWith('/v1/');
-
-  if (isV2 && !signatureOk(rawBody, req.headers['x-signature'])) {
-    return sendJson(res, 401, {
-      status: 'failed',
-      error_code: 'BAD_SIGNATURE',
-      message: 'Invalid x-signature',
-    });
-  }
-
-  if (isV2 && req.url === '/v2/inquiries' || isV1 && req.url === '/v1/inquiries') {
+  if (req.url === '/v2/inquiries') {
     await maybeSlow(body.account_reference);
-    const baseResponse = {
+    return sendJson(res, 200, {
       status: 'open',
       reference: `ELEC-BILL-${body.account_reference || 'unknown'}`,
+      amount_piastres: BILLS.electroco.amountPiastres,
       due_date: '2026-12-31',
-    };
-    return sendJson(
-      res,
-      200,
-      isV2
-        ? { ...baseResponse, amount_piastres: BILLS.electroco.amountPiastres }
-        : { ...baseResponse, amount_egp: BILLS.electroco.amountEgp },
-    );
+    });
   }
-
-  if (isV2 && req.url === '/v2/payments' || isV1 && req.url === '/v1/payments') {
+  if (req.url === '/v2/payments') {
     await maybeSlow(body.account_number || body.bill_reference);
     const status = outcomeFor(body.account_number || body.bill_reference);
     payments.set(body.transaction_id, { status, reference: `ELEC-PAY-${body.transaction_id}` });
-    return sendJson(
-      res,
-      200,
-      status === 'completed'
-        ? { status: 'success', reference: `ELEC-PAY-${body.transaction_id}` }
-        : { status: 'rejected', error_code: 'ELEC_REFUSED', message: 'ElectroCo refused the payment' },
-    );
+    return sendJson(res, 200, status === 'completed'
+      ? { status: 'success', reference: `ELEC-PAY-${body.transaction_id}` }
+      : { status: 'rejected', error_code: 'ELEC_REFUSED', message: 'ElectroCo refused the payment' });
   }
-
-  if (isV2 && req.url === '/v2/status' || isV1 && req.url === '/v1/status') {
+  if (req.url === '/v2/status') {
     const known = payments.get(body.transaction_id);
     if (!known) return sendJson(res, 200, { status: 'unknown', error_code: 'NOT_FOUND' });
     return sendJson(res, 200, {
@@ -139,7 +117,6 @@ async function electroco(req, res, rawBody) {
       reference: known.reference,
     });
   }
-
   return sendJson(res, 404, { status: 'failed', error_code: 'NOT_FOUND' });
 }
 
@@ -218,7 +195,7 @@ async function topupnet(req, res, rawBody) {
       amount_egp: body.amount_egp || BILLS.topupnet.amountEgp,
     });
   }
- if (req.url === '/payments') {
+  if (req.url === '/payments') {
     await maybeSlow(body.account_number || body.bill_reference);
     const finalStatus = outcomeFor(body.account_number || body.bill_reference);
     payments.set(body.transaction_id, { status: 'pending', reference: `TOPUP-PAY-${body.transaction_id}` });
@@ -242,4 +219,40 @@ async function topupnet(req, res, rawBody) {
       }, CALLBACK_DELAY_MS);
     }
     return sendJson(res, 200, { status: 'accepted', reference: `TOPUP-PAY-${body.transaction_id}` });
-  }}
+  }
+  if (req.url === '/status') {
+    const known = payments.get(body.transaction_id);
+    if (!known) return sendJson(res, 200, { status: 'unknown', error_code: 'NOT_FOUND' });
+    return sendJson(res, 200, {
+      status: known.status === 'completed' ? 'success' : known.status,
+      reference: known.reference,
+    });
+  }
+  return sendJson(res, 404, { status: 'failed', error_code: 'NOT_FOUND' });
+}
+
+const handlers = { electroco, aquaco, topupnet };
+
+const server = http.createServer(async (req, res) => {
+  try {
+    if (req.method === 'GET' && req.url === '/health') {
+      return sendJson(res, 200, { status: 'ok', biller: BILLER });
+    }
+    if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' });
+    const handler = handlers[BILLER];
+    if (!handler) return sendJson(res, 500, { error: `unknown BILLER ${BILLER}` });
+    const rawBody = await readBody(req);
+    return await handler(req, res, rawBody);
+  } catch (error) {
+    console.error(`mock ${BILLER}:`, error);
+    if (!res.headersSent) sendJson(res, 500, { error: 'mock internal error' });
+  }
+});
+
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`mock biller ${BILLER} listening on port ${PORT}`);
+  });
+}
+
+module.exports = { server };

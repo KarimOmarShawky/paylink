@@ -2,12 +2,450 @@ openapi: 3.0.3
 info:
   title: PayLink - Biller Catalog, Inquiry & Callback API
   version: 1.0.0
-  description: Endpoints for browsing active billers, inquiring bills (FR-8), receiving TopUpNet callbacks (FR-14), and managing catalog resources (Admin).
-
+  description: |
+    Biller endpoints from the current Express routes. The application
+    mounts its router at the root, so there is no `/api` prefix. This
+    focused document complements `docs/openapi.yaml`; it does not
+    redefine the rest of the API. Money is an exact decimal string in
+    EGP. Errors use `{ "message": "..." }`.
 servers:
-  - url: http://localhost:3000/api
+  - url: http://localhost:3000
     description: Local API server
-
+security:
+  - bearerAuth: []
+paths:
+  /billers/catalog:
+    get:
+      summary: Active billers and services (authenticated, FR-7)
+      responses:
+        '200':
+          description: Active catalog
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/CatalogBiller' } }
+        '401':
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /billers/inquiry:
+    post:
+      summary: Bill inquiry - amount + fee + total before paying (FR-8)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BillInquiryRequest' }
+      responses:
+        '200':
+          description: Bill inquiry quote
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BillInquiryResult' }
+        '401':
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Biller or service not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: Validation error, disabled biller, or invalid catalog input
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '502':
+          description: Biller inquiry failed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '504':
+          description: Biller did not answer in time
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /billers/topupnet/callback:
+    post:
+      summary: TopUpNet asynchronous callback (FR-14, duplicates ignored)
+      security: []
+      parameters:
+        - name: x-callback-secret
+          in: header
+          required: false
+          description: Required when TOPUPNET_CALLBACK_SECRET is configured.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TopUpNetCallbackRequest' }
+      responses:
+        '200':
+          description: Callback settled, or duplicate/already-final callback ignored
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TopUpNetCallbackResult' }
+        '401':
+          description: Invalid or missing callback secret
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Payment reference not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Same callback is already being processed; retry later
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /billers:
+    post:
+      summary: Create biller (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateBillerRequest' }
+      responses:
+        '201':
+          description: Biller created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Biller' }
+        '401':
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: Admin role required
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Biller code already exists
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+    get:
+      summary: List all billers (admin)
+      responses:
+        '200':
+          description: All billers
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Biller' } }
+        '401':
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: Admin role required
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /billers/{id}:
+    get:
+      summary: One biller (admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Biller
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Biller' }
+        '401':
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: Admin role required
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Biller not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+    patch:
+      summary: Update biller (admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateBillerRequest' }
+      responses:
+        '200':
+          description: Biller updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Biller' }
+        '401':
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: Admin role required
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Biller not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Biller could not be updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /billers/services:
+    post:
+      summary: Create biller service (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateServiceRequest' }
+      responses:
+        '201':
+          description: Service created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BillerService' }
+        '401':
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: Admin role required
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Biller not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /billers/{billerId}/services:
+    get:
+      summary: Services of one biller (admin)
+      parameters:
+        - name: billerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Services
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/BillerService' } }
+        '401':
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: Admin role required
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Biller not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /billers/services/{id}:
+    patch:
+      summary: Update biller service (admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateServiceRequest' }
+      responses:
+        '200':
+          description: Service updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BillerService' }
+        '401':
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: Admin role required
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Service not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Service could not be updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: Validation error or max_amount below min_amount
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /billers/input-fields:
+    post:
+      summary: Create service input field (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateInputFieldRequest' }
+      responses:
+        '201':
+          description: Input field created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InputField' }
+        '401':
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: Admin role required
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Service not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /billers/services/{serviceId}/input-fields:
+    get:
+      summary: Input fields of one service (admin)
+      parameters:
+        - name: serviceId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Input fields
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/InputField' } }
+        '401':
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: Admin role required
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Service not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /billers/input-fields/{id}:
+    patch:
+      summary: Update service input field (admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateInputFieldRequest' }
+      responses:
+        '200':
+          description: Input field updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InputField' }
+        '401':
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: Admin role required
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Input field not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Input field could not be updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
 components:
   securitySchemes:
     bearerAuth:
@@ -17,392 +455,169 @@ components:
   schemas:
     ErrorResponse:
       type: object
+      required: [message]
       properties:
-        error:
-          type: string
-        message:
-          type: string
+        message: { type: string, example: Biller not found }
+    Money:
+      type: string
+      pattern: '^(0|[1-9][0-9]*)(\.[0-9]{1,2})?$'
+      example: '350.00'
+      description: Exact decimal EGP amount as a string.
+    BillerProtocol:
+      type: string
+      enum: [rest_json, soap_xml, async_rest_json]
+    BillerStatus:
+      type: string
+      enum: [active, disabled]
+    Biller:
+      type: object
+      required: [id, code, name, protocol, status, timeout_seconds, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string, example: ELECTROCO }
+        name: { type: string, example: ElectroCo }
+        protocol: { $ref: '#/components/schemas/BillerProtocol' }
+        status: { $ref: '#/components/schemas/BillerStatus' }
+        timeout_seconds: { type: integer, minimum: 1, example: 10 }
+        created_at: { type: string, format: date-time }
+    BillerService:
+      type: object
+      required: [id, biller_id, service_type, name, min_amount, max_amount, is_active]
+      properties:
+        id: { type: string, format: uuid }
+        biller_id: { type: string, format: uuid }
+        service_type: { type: string, example: electricity }
+        name: { type: string, example: Electricity bill }
+        min_amount: { $ref: '#/components/schemas/Money' }
+        max_amount: { $ref: '#/components/schemas/Money' }
+        is_active: { type: boolean }
+    InputField:
+      type: object
+      required: [id, service_id, field_name, label, validation_regex, is_required]
+      properties:
+        id: { type: string, format: uuid }
+        service_id: { type: string, format: uuid }
+        field_name: { type: string, example: meter_number }
+        label: { type: string, example: Meter Number }
+        validation_regex: { type: string, nullable: true, example: '^[0-9]{8,15}$' }
+        is_required: { type: boolean }
+    CatalogService:
+      allOf:
+        - { $ref: '#/components/schemas/BillerService' }
+        - type: object
+          required: [input_fields]
+          properties:
+            input_fields:
+              type: array
+              items: { $ref: '#/components/schemas/InputField' }
+    CatalogBiller:
+      allOf:
+        - { $ref: '#/components/schemas/Biller' }
+        - type: object
+          required: [services]
+          properties:
+            services:
+              type: array
+              items: { $ref: '#/components/schemas/CatalogService' }
     CreateBillerRequest:
       type: object
       required: [code, name, protocol]
       properties:
-        code:
-          type: string
-          example: ELECTROCO
-        name:
-          type: string
-          example: ElectroCo Egypt
-        protocol:
-          type: string
-          enum: [REST_JSON, SOAP_XML, ASYNC_REST]
-        timeout_seconds:
-          type: integer
-          default: 10
-          example: 10
+        code: { type: string, minLength: 1, example: ELECTROCO }
+        name: { type: string, minLength: 1, example: ElectroCo }
+        protocol: { $ref: '#/components/schemas/BillerProtocol' }
+        timeout_seconds: { type: integer, minimum: 1, default: 10 }
     UpdateBillerRequest:
       type: object
       properties:
-        name:
-          type: string
-        protocol:
-          type: string
-          enum: [REST_JSON, SOAP_XML, ASYNC_REST]
-        status:
-          type: string
-          enum: [ACTIVE, INACTIVE]
-        timeout_seconds:
-          type: integer
+        name: { type: string, minLength: 1 }
+        protocol: { $ref: '#/components/schemas/BillerProtocol' }
+        status: { $ref: '#/components/schemas/BillerStatus' }
+        timeout_seconds: { type: integer, minimum: 1 }
     CreateServiceRequest:
       type: object
       required: [biller_id, service_type, name, min_amount, max_amount]
       properties:
-        biller_id:
-          type: string
-          format: uuid
-        service_type:
-          type: string
-          example: electricity
-        name:
-          type: string
-          example: Monthly Electricity Bill
-        min_amount:
-          type: string
-          example: "5.00"
-        max_amount:
-          type: string
-          example: "10000.00"
+        biller_id: { type: string, format: uuid }
+        service_type: { type: string, minLength: 1, example: electricity }
+        name: { type: string, minLength: 1 }
+        min_amount: { $ref: '#/components/schemas/Money' }
+        max_amount: { $ref: '#/components/schemas/Money' }
     UpdateServiceRequest:
       type: object
+      minProperties: 1
       properties:
-        name:
-          type: string
-        min_amount:
-          type: string
-        max_amount:
-          type: string
-        is_active:
-          type: boolean
+        name: { type: string, minLength: 1 }
+        min_amount: { $ref: '#/components/schemas/Money' }
+        max_amount: { $ref: '#/components/schemas/Money' }
+        is_active: { type: boolean }
     CreateInputFieldRequest:
       type: object
-      required: [service_id, field_name, label, is_required]
+      required: [service_id, field_name, label]
       properties:
-        service_id:
-          type: string
-          format: uuid
-        field_name:
-          type: string
-          example: meter_number
-        label:
-          type: string
-          example: Meter Number
-        validation_regex:
-          type: string
-          nullable: true
-          example: "^[0-9]{8,15}$"
-        is_required:
-          type: boolean
-          default: true
+        service_id: { type: string, format: uuid }
+        field_name: { type: string, minLength: 1, example: meter_number }
+        label: { type: string, minLength: 1, example: Meter Number }
+        validation_regex: { type: string, nullable: true, example: '^[0-9]{8,15}$' }
+        is_required: { type: boolean, default: true }
     UpdateInputFieldRequest:
       type: object
+      minProperties: 1
       properties:
-        field_name:
-          type: string
-        label:
-          type: string
-        validation_regex:
-          type: string
-          nullable: true
-        is_required:
-          type: boolean
+        field_name: { type: string, minLength: 1 }
+        label: { type: string, minLength: 1 }
+        validation_regex: { type: string, nullable: true }
+        is_required: { type: boolean }
     BillInquiryRequest:
       type: object
       required: [billerCode, serviceType, accountReference]
       properties:
-        billerCode:
-          type: string
-          maxLength: 50
-          example: ELECTROCO
-        serviceType:
-          type: string
-          maxLength: 50
-          example: electricity
-        accountReference:
-          type: string
-          maxLength: 100
-          example: "123456789"
+        billerCode: { type: string, minLength: 1, maxLength: 50, example: ELECTROCO }
+        serviceType: { type: string, minLength: 1, maxLength: 50, example: electricity }
+        accountReference: { type: string, minLength: 1, maxLength: 100, example: '123456789' }
         amount:
-          type: string
-          description: Optional; used for mobile top-up amount
-          example: "50.00"
+          allOf: [{ $ref: '#/components/schemas/Money' }]
+          description: Optional customer-chosen amount, used for mobile top-up.
         inputs:
           type: object
-          additionalProperties:
-            type: string
-            maxLength: 200
+          additionalProperties: { type: string, maxLength: 200 }
+    BillInquiryResult:
+      type: object
+      required: [billerCode, serviceType, accountReference, billReference, amount, feeAmount, totalAmount, currency, rawStatus]
+      properties:
+        billerCode: { type: string, example: ELECTROCO }
+        serviceType: { type: string, example: electricity }
+        accountReference: { type: string }
+        billReference: { type: string }
+        amount: { $ref: '#/components/schemas/Money' }
+        feeAmount: { $ref: '#/components/schemas/Money' }
+        totalAmount: { $ref: '#/components/schemas/Money' }
+        currency: { type: string, enum: [EGP] }
+        dueDate: { type: string, example: '2026-12-31' }
+        rawStatus: { type: string, example: open }
     TopUpNetCallbackRequest:
       type: object
       required: [status]
-      description: Accepts snake_case or camelCase fields; requires callback_id/callbackId and transaction_id/transactionId/payment_reference/reference.
+      description: |
+        callback_id or callbackId is required, and one of transaction_id,
+        transactionId, payment_reference, or reference is required.
       properties:
-        callback_id:
-          type: string
-          example: cb-tx-1001
-        callbackId:
-          type: string
-        transaction_id:
-          type: string
-          example: pay_1001
-        transactionId:
-          type: string
-        payment_reference:
-          type: string
-        reference:
-          type: string
-        provider_reference:
-          type: string
-          example: TOPUP-PAY-pay_1001
-        status:
-          type: string
-          enum: [success, failed, completed, rejected]
-        error_code:
-          type: string
-        message:
-          type: string
-
-paths:
-  /billers/catalog:
-    get:
-      summary: Get active billers and services catalog
-      tags: [Billers - Customer]
-      security:
-        - bearerAuth: []
-      responses:
-        "200":
-          description: Active billers and their active services
-        "401":
-          description: Unauthorized
-
-  /billers/inquiry:
-    post:
-      summary: Inquire bill amount, fee, and total before payment (FR-8)
-      tags: [Billers - Customer]
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/BillInquiryRequest"
-      responses:
-        "200":
-          description: Bill inquiry quote (bill amount, service fee, total)
-        "400":
-          description: Validation error
-        "401":
-          description: Unauthorized
-
-  /billers/topupnet/callback:
-    post:
-      summary: Receive asynchronous payment callback from TopUpNet (FR-14)
-      tags: [Billers - Callbacks]
-      parameters:
-        - in: header
-          name: x-callback-secret
-          required: false
-          schema:
-            type: string
-          description: Shared secret when TOPUPNET_CALLBACK_SECRET is configured
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/TopUpNetCallbackRequest"
-      responses:
-        "200":
-          description: Callback processed or idempotently ignored
-        "400":
-          description: Invalid payload
-        "401":
-          description: Invalid or missing callback secret
-
-  /billers:
-    post:
-      summary: Create a new biller (Admin)
-      tags: [Billers - Admin]
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateBillerRequest"
-      responses:
-        "201":
-          description: Biller created
-        "400":
-          description: Validation error
-        "401":
-          description: Unauthorized
-        "403":
-          description: Forbidden (admin only)
-    get:
-      summary: List all billers (Admin)
-      tags: [Billers - Admin]
-      security:
-        - bearerAuth: []
-      responses:
-        "200":
-          description: List of billers
-        "401":
-          description: Unauthorized
-        "403":
-          description: Forbidden
-
-  /billers/{id}:
-    get:
-      summary: Get biller details by ID (Admin)
-      tags: [Billers - Admin]
-      security:
-        - bearerAuth: []
-      parameters:
-        - in: path
-          name: id
-          required: true
-          schema:
-            type: string
-      responses:
-        "200":
-          description: Biller details
-        "404":
-          description: Not found
-    patch:
-      summary: Update biller details (Admin)
-      tags: [Billers - Admin]
-      security:
-        - bearerAuth: []
-      parameters:
-        - in: path
-          name: id
-          required: true
-          schema:
-            type: string
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UpdateBillerRequest"
-      responses:
-        "200":
-          description: Biller updated
-
-  /billers/services:
-    post:
-      summary: Create a service under a biller (Admin)
-      tags: [Biller Services - Admin]
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateServiceRequest"
-      responses:
-        "201":
-          description: Service created
-
-  /billers/{billerId}/services:
-    get:
-      summary: List services for a biller (Admin)
-      tags: [Biller Services - Admin]
-      security:
-        - bearerAuth: []
-      parameters:
-        - in: path
-          name: billerId
-          required: true
-          schema:
-            type: string
-      responses:
-        "200":
-          description: Services list
-
-  /billers/services/{id}:
-    patch:
-      summary: Update a service (Admin)
-      tags: [Biller Services - Admin]
-      security:
-        - bearerAuth: []
-      parameters:
-        - in: path
-          name: id
-          required: true
-          schema:
-            type: string
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UpdateServiceRequest"
-      responses:
-        "200":
-          description: Service updated
-
-  /billers/input-fields:
-    post:
-      summary: Create an input field definition for a service (Admin)
-      tags: [Biller Input Fields - Admin]
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateInputFieldRequest"
-      responses:
-        "201":
-          description: Input field created
-
-  /billers/services/{serviceId}/input-fields:
-    get:
-      summary: List input fields for a service (Admin)
-      tags: [Biller Input Fields - Admin]
-      security:
-        - bearerAuth: []
-      parameters:
-        - in: path
-          name: serviceId
-          required: true
-          schema:
-            type: string
-      responses:
-        "200":
-          description: Input fields list
-
-  /billers/input-fields/{id}:
-    patch:
-      summary: Update an input field definition (Admin)
-      tags: [Biller Input Fields - Admin]
-      security:
-        - bearerAuth: []
-      parameters:
-        - in: path
-          name: id
-          required: true
-          schema:
-            type: string
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UpdateInputFieldRequest"
-      responses:
-        "200":
-          description: Input field updated
+        callback_id: { type: string, maxLength: 200 }
+        callbackId: { type: string, maxLength: 200 }
+        transaction_id: { type: string, maxLength: 200 }
+        transactionId: { type: string, maxLength: 200 }
+        payment_reference: { type: string, maxLength: 200 }
+        reference: { type: string, maxLength: 200 }
+        provider_reference: { type: string, maxLength: 200 }
+        status: { type: string, enum: [success, failed, completed, rejected] }
+        error_code: { type: string, maxLength: 100 }
+        message: { type: string, maxLength: 500 }
+    TopUpNetCallbackResult:
+      type: object
+      required: [received, ignored, paymentReference]
+      properties:
+        received: { type: boolean, enum: [true] }
+        ignored: { type: boolean }
+        duplicate: { type: boolean }
+        paymentReference: { type: string }
+        paymentStatus: { type: string }
