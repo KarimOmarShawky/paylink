@@ -70,12 +70,21 @@ stack above.
 - Configure production PostgreSQL, Redis and biller endpoints instead
   of the mock billers and local defaults.
 - Verify `/health` and the API logs after deployment.
-- Settlement uploads require `billerCode` (one biller's complete daily
-  file). The API creates/confirms the Redis consumer group before
-  accepting HTTP traffic and runs a settlement outbox relay
-  (`RECONCILIATION_RELAY_*` in `api/.env.example`); if Redis is down an
-  upload returns `503` after durable intake and is retried by the
-  relay or by repeating the same UUID `Idempotency-Key`.
+- Settlement uploads require `billerCode` (one settlement file
+  belongs to one biller). Send `fileComplete: true` only for the
+  biller's complete file for a past settlement date; that is the
+  only case where absence from the file resolves an Unknown payment
+  as failed. At startup the API registers consumers and tries to
+  create/confirm the Redis consumer group before accepting HTTP
+  traffic; if Redis is down at boot it logs the failure, still
+  starts, and durable publishes re-ensure the group before XADD and
+  fail into the outbox instead of being hidden by fallback. The
+  settlement outbox relay (`RECONCILIATION_RELAY_*` in
+  `api/.env.example`) retries unpublished/unprocessed intakes and
+  unnotified resolution notifications; after the attempt cap an
+  intake is marked dead (`publish_dead_at`, `last_publish_error`)
+  and repeating the same UUID `Idempotency-Key` revives it. The same
+  file under a different key returns the original intake/report.
 
 ## Rollback
 

@@ -66,12 +66,19 @@ describe('compareSettlement (FR-26, hard case 7)', () => {
     ]);
   });
 
-  it('resolves in-scope Unknown missing from settlement as failed', () => {
-    const result = compareSettlement('electroco', [], [paylink[2]!]);
-    expect(result.resolutions).toEqual([
+  it('resolves in-scope Unknown missing only when the caller proves a complete past-day file', () => {
+    const gated = compareSettlement('electroco', [], [paylink[2]!], {
+      resolveMissingUnknown: true,
+    });
+    expect(gated.resolutions).toEqual([
       expect.objectContaining({ outcome: 'failed', reason: 'missing_from_settlement' }),
     ]);
-    expect(result.differences).toEqual([
+    // Resolved payments are not also counted as differences.
+    expect(gated.differences).toEqual([]);
+
+    const ungated = compareSettlement('electroco', [], [paylink[2]!]);
+    expect(ungated.resolutions).toEqual([]);
+    expect(ungated.differences).toEqual([
       expect.objectContaining({ differenceType: 'missing_from_settlement' }),
     ]);
   });

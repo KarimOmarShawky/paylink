@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import type { PoolClient } from 'pg';
 import type { AuthenticatedUser } from '../../lib/auth/auth.middleware';
 import type { Database } from '../../lib/db';
@@ -5,10 +6,12 @@ import { AppError } from '../../lib/error/error';
 import { AuditAction } from '../audit/audit.model';
 import type { AuditWriter } from '../audit/audit.service';
 import { logger } from '../../lib/logger/logger';
+import { toPiasters } from '../../lib/money';
 import type { Payment } from '../payments/payments.model';
 import type { ReconciliationResolutionResult } from '../payments/payments.service';
 import { compareSettlement } from './reconciliation.compare';
 import {
+  cairoToday,
   CreateReconciliationReportDTO,
   CreateReconciliationReportDTOType,
 } from './reconciliation.dto';
@@ -64,6 +67,55 @@ function stableStringify(value: unknown): string {
   return JSON.stringify(value) ?? 'null';
 }
 
+// Identity of one settlement file, independent of the
+// Idempotency-Key: same biller, date, completeness attestation and
+// entries (in any order) is the same file, so re-uploading it under
+// a new key returns the original intake/report instead of a second
+// report. A corrected file (different entries or attestation) has a
+// different fingerprint and is processed as a new file; Unknown
+// resolution itself stays idempotent through payment state.
+export function settlementFileFingerprint(
+  data: CreateReconciliationReportDTOType,
+): string {
+  const entries = [...data.entries]
+    .map((entry) => ({
+      reference: entry.reference,
+      // Normalised so 100 and 100.00 are the same file.
+      amount: toPiasters(entry.amount).toString(),
+      status: entry.status,
+    }))
+    .sort((a, b) =>
+      `${a.reference}|${a.amount}|${a.status}`.localeCompare(
+        `${b.reference}|${b.amount}|${b.status}`,
+      ),
+    );
+  return createHash('sha256')
+    .update(
+      stableStringify({
+        billerCode: data.billerCode.trim().toLowerCase(),
+        settlementDate: data.settlementDate,
+        fileComplete: data.fileComplete,
+        entries,
+      }),
+    )
+    .digest('hex');
+}
+
+// Absence from a settlement file resolves Unknown as failed only
+// when the file is attested complete, non-empty, and for a day that
+// has already ended in Africa/Cairo. Today's file is still growing,
+// so absence from it proves nothing (brief 2.5).
+export function canResolveMissingUnknown(
+  data: CreateReconciliationReportDTOType,
+  now: Date = new Date(),
+): boolean {
+  return (
+    data.fileComplete &&
+    data.entries.length > 0 &&
+    data.settlementDate < cairoToday(now)
+  );
+}
+
 export class ReconciliationService {
   private readonly relayMaxAttempts: number;
   private readonly relayUnprocessedGraceSeconds: number;
@@ -103,32 +155,44 @@ export class ReconciliationService {
       role: authUser.role as 'support' | 'admin',
     };
     await this.assertKnownBiller(data.billerCode);
-    const inserted = await this.recordIntake(uploadedBy, data, eventId);
-    if (!inserted) {
-      await this.assertSameIntake(uploadedBy, data, eventId);
+    const intake = await this.recordIntake(uploadedBy, data, eventId);
+    const canonicalEventId = intake.eventId;
+    if (!intake.inserted) {
       const existingReport =
-        await this.repository.findReportBySourceEvent(eventId);
+        await this.repository.findReportBySourceEvent(canonicalEventId);
       if (existingReport) {
-        await this.notifyPendingResolutions(eventId);
-        return { eventId, status: 'accepted', duplicate: true };
+        await this.notifyPendingResolutions(canonicalEventId);
+        return {
+          eventId: canonicalEventId,
+          status: 'accepted',
+          duplicate: true,
+        };
       }
+      // Manual retry also revives an intake the relay marked dead.
+      await this.repository.resetDeadSettlementEvent(canonicalEventId);
     }
     try {
       await this.publishSettlementEvent({
-        eventId,
-        uploadedBy,
-        settlement: data,
+        eventId: canonicalEventId,
+        uploadedBy: intake.uploadedBy,
+        settlement: intake.settlement,
       });
     } catch (err) {
       logger.error('Failed to publish settlement file event', {
-        eventId,
+        eventId: canonicalEventId,
         error: err instanceof Error ? err.message : String(err),
       });
       await this.repository
-        .recordSettlementPublishFailure(eventId, 60)
+        .recordSettlementPublishFailure(
+          canonicalEventId,
+          60,
+          true,
+          this.relayMaxAttempts,
+          err instanceof Error ? err.message : String(err),
+        )
         .catch((recordErr: unknown) => {
           logger.error('Failed to record settlement publish failure', {
-            eventId,
+            eventId: canonicalEventId,
             error:
               recordErr instanceof Error
                 ? recordErr.message
@@ -142,18 +206,22 @@ export class ReconciliationService {
     }
     try {
       await this.repository.markSettlementEventPublished(
-        eventId,
+        canonicalEventId,
         this.relayUnprocessedGraceSeconds,
       );
     } catch (err) {
       // XADD succeeded but the marker did not: the relay will
       // republish and the consumer deduplicates, so do not fail.
       logger.error('Failed to mark settlement event as published', {
-        eventId,
+        eventId: canonicalEventId,
         error: err instanceof Error ? err.message : String(err),
       });
     }
-    return { eventId, status: 'accepted', duplicate: !inserted };
+    return {
+      eventId: canonicalEventId,
+      status: 'accepted',
+      duplicate: !intake.inserted,
+    };
   }
 
   // Synchronous manual run with the same intake, audit, dedupe and
@@ -171,13 +239,13 @@ export class ReconciliationService {
       role: authUser.role as 'support' | 'admin',
     };
     await this.assertKnownBiller(data.billerCode);
-    const inserted = await this.recordIntake(uploadedBy, data, eventId);
-    if (!inserted) {
-      await this.assertSameIntake(uploadedBy, data, eventId);
+    const intake = await this.recordIntake(uploadedBy, data, eventId);
+    const canonicalEventId = intake.eventId;
+    if (!intake.inserted) {
       const existing =
-        await this.repository.findReportBySourceEvent(eventId);
+        await this.repository.findReportBySourceEvent(canonicalEventId);
       if (existing) {
-        await this.notifyPendingResolutions(eventId);
+        await this.notifyPendingResolutions(canonicalEventId);
         return {
           report: this.toDTO(
             existing.report,
@@ -187,12 +255,16 @@ export class ReconciliationService {
         };
       }
     }
-    const report = await this.createReport(authUser, data, eventId);
+    const report = await this.createReport(
+      intake.uploadedBy,
+      intake.settlement,
+      canonicalEventId,
+    );
     if (!report) {
       const existing =
-        await this.repository.findReportBySourceEvent(eventId);
+        await this.repository.findReportBySourceEvent(canonicalEventId);
       if (existing) {
-        await this.notifyPendingResolutions(eventId);
+        await this.notifyPendingResolutions(canonicalEventId);
         return {
           report: this.toDTO(
             existing.report,
@@ -206,7 +278,7 @@ export class ReconciliationService {
         409,
       );
     }
-    return { report, duplicate: !inserted };
+    return { report, duplicate: !intake.inserted };
   }
 
   // Consumer entry point. An event is trusted only when the durable
@@ -253,21 +325,38 @@ export class ReconciliationService {
       id: authUser.id,
       role: authUser.role as 'support' | 'admin',
     };
-    const payments = await this.repository.listPaymentsForReport({
-      references: data.entries.map((entry) => entry.reference),
-      settlementDate: data.settlementDate,
-      billerCode: data.billerCode,
-    });
-    const result = compareSettlement(data.billerCode, data.entries, payments);
-    if (result.resolutions.length > 0 && !this.options.resolver) {
-      throw new Error(
-        'Unknown payment resolver is not wired for reconciliation',
-      );
-    }
+    const resolveMissingUnknown = canResolveMissingUnknown(data);
 
     const outcome = await this.database.transaction(async (client) => {
+      // One repeatable-read snapshot for the comparison, the Unknown
+      // resolutions and the report, so a payment changing state
+      // concurrently cannot produce a stale difference. A
+      // serialization conflict rolls the whole report back and the
+      // event is redelivered; no partial money movement survives.
+      await client.query(
+        'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ',
+      );
       if (!(await this.repository.markEventProcessed(client, eventId))) {
         return null;
+      }
+      const payments = await this.repository.listPaymentsForReport(
+        {
+          references: data.entries.map((entry) => entry.reference),
+          settlementDate: data.settlementDate,
+          billerCode: data.billerCode,
+        },
+        client,
+      );
+      const result = compareSettlement(
+        data.billerCode,
+        data.entries,
+        payments,
+        { resolveMissingUnknown },
+      );
+      if (result.resolutions.length > 0 && !this.options.resolver) {
+        throw new Error(
+          'Unknown payment resolver is not wired for reconciliation',
+        );
       }
       const differences = [...result.differences];
       let matchedCount = result.matchedCount;
@@ -404,19 +493,17 @@ export class ReconciliationService {
     }
 
     // ADR-004: result is saved before notifications are published.
-    // Notification dedupe makes a redelivered event safe; the report
-    // transaction above is what prevents double money movement.
+    // notified_at is set only after the durable publish succeeds;
+    // a failure leaves the resolution unnotified for the recovery
+    // sweep instead of being marked sent and lost. Notification
+    // dedupe makes a redelivered event safe.
     for (const { payment } of outcome.settledPayments) {
-      await this.options.resolver!.notifyReconciliationSettled(payment);
-      await this.repository
-        .markResolutionNotified(eventId, payment.reference)
-        .catch((err: unknown) => {
-          logger.error('Failed to mark reconciliation notification sent', {
-            eventId,
-            reference: payment.reference,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        });
+      const notified = await this.notifyResolution(eventId, () =>
+        this.options.resolver!.notifyReconciliationSettled(payment),
+      );
+      if (notified) {
+        await this.markNotified(eventId, payment.reference);
+      }
     }
     return this.toDTO(outcome.report, outcome.differences);
   }
@@ -429,6 +516,15 @@ export class ReconciliationService {
   async publishPendingSettlementEvents(
     limit = 20,
   ): Promise<{ claimed: number; published: number; failed: number }> {
+    const exhausted = await this.repository.markExhaustedSettlementEventsDead(
+      this.relayMaxAttempts,
+    );
+    if (exhausted > 0) {
+      logger.error('Settlement outbox intakes marked dead', {
+        count: exhausted,
+        maxAttempts: this.relayMaxAttempts,
+      });
+    }
     const claimed = await this.database.transaction((client) =>
       this.repository.claimSettlementEventsForPublish(client, {
         limit,
@@ -472,7 +568,13 @@ export class ReconciliationService {
           error: err instanceof Error ? err.message : String(err),
         });
         await this.repository
-          .recordSettlementPublishFailure(event.event_id, delaySeconds, false)
+          .recordSettlementPublishFailure(
+            event.event_id,
+            delaySeconds,
+            false,
+            this.relayMaxAttempts,
+            err instanceof Error ? err.message : String(err),
+          )
           .catch((recordErr: unknown) => {
             logger.error('Failed to record settlement relay failure', {
               eventId: event.event_id,
@@ -485,6 +587,37 @@ export class ReconciliationService {
       }
     }
     return { claimed: claimed.length, published, failed };
+  }
+
+  // Recovery sweep for resolution notifications whose durable
+  // publish failed (Redis down, dispatch failure) or whose process
+  // died after the report commit. Runs on the relay interval, so
+  // recovery does not depend on a duplicate upload. notified_at is
+  // set only after a successful durable publish.
+  async recoverPendingResolutionNotifications(
+    limit = 50,
+  ): Promise<{ pending: number; notified: number; failed: number }> {
+    if (!this.options.resolver) {
+      return { pending: 0, notified: 0, failed: 0 };
+    }
+    const pending =
+      await this.repository.listAllUnnotifiedResolutions(limit);
+    let notified = 0;
+    let failed = 0;
+    for (const resolution of pending) {
+      const ok = await this.notifyResolution(resolution.event_id, () =>
+        this.options.resolver!.notifyReconciliationSettledByReference(
+          resolution.reference,
+        ),
+      );
+      if (ok) {
+        await this.markNotified(resolution.event_id, resolution.reference);
+        notified += 1;
+      } else {
+        failed += 1;
+      }
+    }
+    return { pending: pending.length, notified, failed };
   }
 
   async getReport(
@@ -529,34 +662,83 @@ export class ReconciliationService {
     const pending =
       await this.repository.listUnnotifiedResolutions(eventId);
     for (const resolution of pending) {
-      await this.options.resolver.notifyReconciliationSettledByReference(
-        resolution.reference,
+      const notified = await this.notifyResolution(eventId, () =>
+        this.options.resolver!.notifyReconciliationSettledByReference(
+          resolution.reference,
+        ),
       );
-      await this.repository
-        .markResolutionNotified(eventId, resolution.reference)
-        .catch((err: unknown) => {
-          logger.error('Failed to mark reconciliation notification sent', {
-            eventId,
-            reference: resolution.reference,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        });
+      if (notified) {
+        await this.markNotified(eventId, resolution.reference);
+      }
     }
   }
 
+  // Returns true only when the durable notification publish
+  // succeeded. A failure is logged and leaves the resolution
+  // unnotified for the recovery sweep; it never marks it sent.
+  private async notifyResolution(
+    eventId: string,
+    publish: () => Promise<void>,
+  ): Promise<boolean> {
+    try {
+      await publish();
+      return true;
+    } catch (err) {
+      logger.error('Reconciliation resolution notification failed', {
+        eventId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  }
+
+  private async markNotified(
+    eventId: string,
+    reference: string,
+  ): Promise<void> {
+    await this.repository
+      .markResolutionNotified(eventId, reference)
+      .catch((err: unknown) => {
+        // The publish succeeded; if the marker fails the recovery
+        // sweep republishes and notification dedupe prevents a
+        // second customer message.
+        logger.error('Failed to mark reconciliation notification sent', {
+          eventId,
+          reference,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+  }
+
+  // Records the intake, or resolves it to the existing intake when
+  // the event ID or the file fingerprint was already recorded. The
+  // canonical uploader/settlement are returned so a duplicate file
+  // under a new key republishes/processes the original event, never
+  // a second report. Reusing an event ID with a different file is a
+  // 409; the same file from another staff member is a duplicate.
   private async recordIntake(
     uploadedBy: { id: string; role: 'support' | 'admin' },
     data: CreateReconciliationReportDTOType,
     eventId: string,
-  ): Promise<boolean> {
-    return this.database.transaction(async (client) => {
-      const inserted = await this.repository.recordSettlementEvent(client, {
-        eventId,
-        uploadedBy: uploadedBy.id,
-        uploadedByRole: uploadedBy.role,
-        settlement: data,
-      });
-      if (inserted) {
+  ): Promise<{
+    inserted: boolean;
+    eventId: string;
+    uploadedBy: { id: string; role: 'support' | 'admin' };
+    settlement: CreateReconciliationReportDTOType;
+  }> {
+    const fileFingerprint = settlementFileFingerprint(data);
+    const inserted = await this.database.transaction(async (client) => {
+      const wasInserted = await this.repository.recordSettlementEvent(
+        client,
+        {
+          eventId,
+          uploadedBy: uploadedBy.id,
+          uploadedByRole: uploadedBy.role,
+          settlement: data,
+          fileFingerprint,
+        },
+      );
+      if (wasInserted) {
         // FR-25: accepting a settlement file is a staff action, even
         // if Redis/consumer processing fails afterwards.
         await this.audit?.record(client, {
@@ -574,34 +756,60 @@ export class ReconciliationService {
             billerCode: data.billerCode,
             settlementDate: data.settlementDate,
             settlementCount: data.entries.length,
+            fileComplete: data.fileComplete,
           },
         });
       }
-      return inserted;
+      return wasInserted;
     });
-  }
-
-  private async assertSameIntake(
-    uploadedBy: { id: string; role: 'support' | 'admin' },
-    data: CreateReconciliationReportDTOType,
-    eventId: string,
-  ): Promise<void> {
-    const existing = await this.repository.findSettlementEvent(eventId);
-    const recordedSettlement = existing
-      ? CreateReconciliationReportDTO.safeParse(existing.settlement)
+    if (inserted) {
+      return { inserted, eventId, uploadedBy, settlement: data };
+    }
+    const byEventId = await this.repository.findSettlementEvent(eventId);
+    if (byEventId) {
+      const recorded = this.parseRecordedSettlement(byEventId.settlement);
+      if (
+        byEventId.uploaded_by !== uploadedBy.id ||
+        byEventId.uploaded_by_role !== uploadedBy.role ||
+        !recorded ||
+        stableStringify(recorded) !== stableStringify(data)
+      ) {
+        throw new AppError(
+          'Idempotency-Key was already used with a different settlement file',
+          409,
+        );
+      }
+      return { inserted, eventId, uploadedBy, settlement: data };
+    }
+    const byFingerprint =
+      await this.repository.findSettlementEventByFingerprint(
+        fileFingerprint,
+      );
+    const recorded = byFingerprint
+      ? this.parseRecordedSettlement(byFingerprint.settlement)
       : null;
-    if (
-      !existing ||
-      !recordedSettlement?.success ||
-      existing.uploaded_by !== uploadedBy.id ||
-      existing.uploaded_by_role !== uploadedBy.role ||
-      stableStringify(recordedSettlement.data) !== stableStringify(data)
-    ) {
+    if (!byFingerprint || !recorded) {
       throw new AppError(
-        'Idempotency-Key was already used with a different settlement file',
+        'Settlement file intake conflict could not be resolved; retry',
         409,
       );
     }
+    return {
+      inserted,
+      eventId: byFingerprint.event_id,
+      uploadedBy: {
+        id: byFingerprint.uploaded_by,
+        role: byFingerprint.uploaded_by_role,
+      },
+      settlement: recorded,
+    };
+  }
+
+  private parseRecordedSettlement(
+    settlement: unknown,
+  ): CreateReconciliationReportDTOType | null {
+    const parsed = CreateReconciliationReportDTO.safeParse(settlement);
+    return parsed.success ? parsed.data : null;
   }
 
   private assertStaff(authUser: AuthenticatedUser): void {

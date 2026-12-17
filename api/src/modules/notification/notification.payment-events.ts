@@ -2,6 +2,7 @@ import {
   appEventBus,
   EventBus,
   InMemoryEventBus,
+  type PublishOptions,
 } from '../../lib/events/event-bus';
 import { logger } from '../../lib/logger/logger';
 import type { NotifyPaymentResultDTOType } from './notification.dto';
@@ -140,10 +141,18 @@ export class PaymentEventBus {
     return this.unsubscribers.size;
   }
 
-  async publishPaymentSettled(event: PaymentSettledEvent): Promise<void> {
+  // Default publish never throws (hard case 5: a broker problem must
+  // not fail a settled payment). A durable publish is for callers
+  // that own a recovery record (reconciliation resolutions): the
+  // failure is thrown so they do not mark the notification sent and
+  // can retry it, and Redis fallback dispatch does not hide it.
+  async publishPaymentSettled(
+    event: PaymentSettledEvent,
+    options?: PublishOptions,
+  ): Promise<void> {
     const topic = PAYMENT_EVENT_TOPICS[event.status];
     try {
-      await this.bus.publish(topic, event);
+      await this.bus.publish(topic, event, options);
     } catch (err) {
       logger.error('Failed to publish payment settled event', {
         topic,
@@ -151,6 +160,9 @@ export class PaymentEventBus {
         status: event.status,
         error: err instanceof Error ? err.message : String(err),
       });
+      if (options?.durable) {
+        throw err;
+      }
     }
   }
 }
@@ -193,16 +205,19 @@ export function createPaymentNotificationSubscriber(
 
 /**
  * The exact hook the payments module calls after settling. Returns true
- * when an event was published, false for non-terminal states. Never throws.
+ * when an event was published, false for non-terminal states. Never
+ * throws unless options.durable is set, in which case a publish
+ * failure is thrown to the caller that owns notification recovery.
  */
 export async function publishPaymentSettledFromPayment(
   payment: PaymentSnapshotLike,
   bus: PaymentEventBus = paymentEvents,
+  options?: PublishOptions,
 ): Promise<boolean> {
   const event = toPaymentSettledEvent(payment);
   if (!event) {
     return false;
   }
-  await bus.publishPaymentSettled(event);
+  await bus.publishPaymentSettled(event, options);
   return true;
 }

@@ -20,18 +20,24 @@ CREATE TABLE IF NOT EXISTS reconciliation_settlement_events (
     uploaded_by_role TEXT NOT NULL
         CHECK (uploaded_by_role IN ('support', 'admin')),
     settlement JSONB NOT NULL,
+    file_fingerprint TEXT,
     received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     published_at TIMESTAMPTZ,
     publish_attempts INTEGER NOT NULL DEFAULT 0
         CHECK (publish_attempts >= 0),
-    next_publish_attempt_at TIMESTAMPTZ
+    next_publish_attempt_at TIMESTAMPTZ,
+    publish_dead_at TIMESTAMPTZ,
+    last_publish_error TEXT
 );
 
 ALTER TABLE reconciliation_settlement_events
+    ADD COLUMN IF NOT EXISTS file_fingerprint TEXT,
     ADD COLUMN IF NOT EXISTS received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS publish_attempts INTEGER NOT NULL DEFAULT 0,
-    ADD COLUMN IF NOT EXISTS next_publish_attempt_at TIMESTAMPTZ;
+    ADD COLUMN IF NOT EXISTS next_publish_attempt_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS publish_dead_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS last_publish_error TEXT;
 
 -- Written in the same transaction as the report, any Unknown
 -- resolution, and their audit rows. A redelivered event conflicts
@@ -81,10 +87,13 @@ BEGIN
             ('reconciliation_settlement_events', 'uploaded_by', 'uuid'),
             ('reconciliation_settlement_events', 'uploaded_by_role', 'text'),
             ('reconciliation_settlement_events', 'settlement', 'jsonb'),
+            ('reconciliation_settlement_events', 'file_fingerprint', 'text'),
             ('reconciliation_settlement_events', 'received_at', 'timestamp with time zone'),
             ('reconciliation_settlement_events', 'published_at', 'timestamp with time zone'),
             ('reconciliation_settlement_events', 'publish_attempts', 'integer'),
             ('reconciliation_settlement_events', 'next_publish_attempt_at', 'timestamp with time zone'),
+            ('reconciliation_settlement_events', 'publish_dead_at', 'timestamp with time zone'),
+            ('reconciliation_settlement_events', 'last_publish_error', 'text'),
             ('reconciliation_processed_events', 'event_id', 'uuid'),
             ('reconciliation_processed_events', 'processed_at', 'timestamp with time zone'),
             ('reconciliation_reports', 'id', 'uuid'),
@@ -157,6 +166,15 @@ BEGIN
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_constraint
+         WHERE conname = 'reconciliation_resolutions_outcome_check'
+           AND conrelid = 'reconciliation_resolutions'::regclass
+    ) THEN
+        ALTER TABLE reconciliation_resolutions
+            ADD CONSTRAINT reconciliation_resolutions_outcome_check
+            CHECK (outcome IN ('completed', 'failed'));
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
          WHERE conname = 'reconciliation_reports_source_event_fk'
            AND conrelid = 'reconciliation_reports'::regclass
     ) THEN
@@ -211,5 +229,158 @@ CREATE INDEX IF NOT EXISTS idx_reconciliation_settlement_events_relay
     ON reconciliation_settlement_events
        (next_publish_attempt_at, received_at)
     WHERE published_at IS NULL;
+
+-- Same settlement file under a different Idempotency-Key is the
+-- same intake: one fingerprint, one report.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_reconciliation_settlement_file_fingerprint
+    ON reconciliation_settlement_events (file_fingerprint)
+    WHERE file_fingerprint IS NOT NULL;
+
+-- Structural validation: a pre-existing partial table must fail
+-- here, loudly, instead of passing on column types alone and then
+-- breaking runtime dedupe/audit queries. Checks NOT NULL, primary
+-- keys, foreign keys, check constraints and index definitions.
+DO $$
+DECLARE
+    expected RECORD;
+    actual TEXT;
+BEGIN
+    FOR expected IN
+        SELECT * FROM (VALUES
+            ('reconciliation_settlement_events', 'event_id'),
+            ('reconciliation_settlement_events', 'uploaded_by'),
+            ('reconciliation_settlement_events', 'uploaded_by_role'),
+            ('reconciliation_settlement_events', 'settlement'),
+            ('reconciliation_settlement_events', 'received_at'),
+            ('reconciliation_settlement_events', 'publish_attempts'),
+            ('reconciliation_processed_events', 'event_id'),
+            ('reconciliation_processed_events', 'processed_at'),
+            ('reconciliation_reports', 'id'),
+            ('reconciliation_reports', 'settlement_date'),
+            ('reconciliation_reports', 'settlement_count'),
+            ('reconciliation_reports', 'matched_count'),
+            ('reconciliation_reports', 'resolved_count'),
+            ('reconciliation_reports', 'difference_count'),
+            ('reconciliation_reports', 'created_at'),
+            ('reconciliation_items', 'id'),
+            ('reconciliation_items', 'report_id'),
+            ('reconciliation_items', 'reference'),
+            ('reconciliation_items', 'difference_type'),
+            ('reconciliation_items', 'detail'),
+            ('reconciliation_resolutions', 'event_id'),
+            ('reconciliation_resolutions', 'report_id'),
+            ('reconciliation_resolutions', 'reference'),
+            ('reconciliation_resolutions', 'outcome'),
+            ('reconciliation_resolutions', 'created_at')
+        ) AS v(table_name, column_name)
+    LOOP
+        SELECT is_nullable INTO actual
+          FROM information_schema.columns
+         WHERE table_schema = current_schema()
+           AND table_name = expected.table_name
+           AND column_name = expected.column_name;
+        IF actual IS NULL OR actual <> 'NO' THEN
+            RAISE EXCEPTION
+                'Migration 012: %.% must be NOT NULL',
+                expected.table_name, expected.column_name;
+        END IF;
+    END LOOP;
+
+    FOR expected IN
+        SELECT * FROM (VALUES
+            ('reconciliation_settlement_events', 'PRIMARY KEY (event_id)'),
+            ('reconciliation_processed_events', 'PRIMARY KEY (event_id)'),
+            ('reconciliation_reports', 'PRIMARY KEY (id)'),
+            ('reconciliation_items', 'PRIMARY KEY (id)'),
+            ('reconciliation_resolutions', 'PRIMARY KEY (event_id, reference)')
+        ) AS v(table_name, definition)
+    LOOP
+        SELECT pg_get_constraintdef(oid) INTO actual
+          FROM pg_constraint
+         WHERE conrelid = expected.table_name::regclass
+           AND contype = 'p';
+        IF actual IS NULL OR actual <> expected.definition THEN
+            RAISE EXCEPTION
+                'Migration 012: % primary key must be %, found %',
+                expected.table_name, expected.definition,
+                COALESCE(actual, 'missing');
+        END IF;
+    END LOOP;
+
+    FOR expected IN
+        SELECT * FROM (VALUES
+            ('reconciliation_settlement_events',
+             'FOREIGN KEY (uploaded_by) REFERENCES users(id)'),
+            ('reconciliation_reports',
+             'FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL'),
+            ('reconciliation_reports',
+             'FOREIGN KEY (source_event_id) REFERENCES reconciliation_settlement_events(event_id)'),
+            ('reconciliation_items',
+             'FOREIGN KEY (report_id) REFERENCES reconciliation_reports(id) ON DELETE CASCADE'),
+            ('reconciliation_resolutions',
+             'FOREIGN KEY (event_id) REFERENCES reconciliation_settlement_events(event_id)'),
+            ('reconciliation_resolutions',
+             'FOREIGN KEY (report_id) REFERENCES reconciliation_reports(id) ON DELETE CASCADE')
+        ) AS v(table_name, definition)
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint
+             WHERE conrelid = expected.table_name::regclass
+               AND contype = 'f'
+               AND pg_get_constraintdef(oid) = expected.definition
+        ) THEN
+            RAISE EXCEPTION
+                'Migration 012: % must have foreign key %',
+                expected.table_name, expected.definition;
+        END IF;
+    END LOOP;
+
+    FOR expected IN
+        SELECT * FROM (VALUES
+            ('reconciliation_settlement_events', 'support'),
+            ('reconciliation_settlement_events', 'publish_attempts >= 0'),
+            ('reconciliation_reports', 'resolved_count >= 0'),
+            ('reconciliation_resolutions', 'completed'),
+            ('reconciliation_items', 'biller_mismatch')
+        ) AS v(table_name, fragment)
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint
+             WHERE conrelid = expected.table_name::regclass
+               AND contype = 'c'
+               AND pg_get_constraintdef(oid) LIKE '%' || expected.fragment || '%'
+        ) THEN
+            RAISE EXCEPTION
+                'Migration 012: % must have a check constraint containing %',
+                expected.table_name, expected.fragment;
+        END IF;
+    END LOOP;
+
+    FOR expected IN
+        SELECT * FROM (VALUES
+            ('uq_reconciliation_reports_source_event', 'source_event_id'),
+            ('uq_reconciliation_settlement_file_fingerprint', 'file_fingerprint'),
+            ('idx_reconciliation_resolutions_unnotified', 'notified_at IS NULL'),
+            ('idx_reconciliation_settlement_events_relay', 'published_at IS NULL')
+        ) AS v(index_name, fragment)
+    LOOP
+        SELECT indexdef INTO actual
+          FROM pg_indexes
+         WHERE schemaname = current_schema()
+           AND indexname = expected.index_name;
+        IF actual IS NULL OR actual NOT LIKE '%' || expected.fragment || '%' THEN
+            RAISE EXCEPTION
+                'Migration 012: index % must contain %, found %',
+                expected.index_name, expected.fragment,
+                COALESCE(actual, 'missing');
+        END IF;
+        IF expected.index_name LIKE 'uq_%'
+           AND actual NOT LIKE 'CREATE UNIQUE INDEX%' THEN
+            RAISE EXCEPTION
+                'Migration 012: index % must be unique, found %',
+                expected.index_name, actual;
+        END IF;
+    END LOOP;
+END $$;
 
 COMMIT;

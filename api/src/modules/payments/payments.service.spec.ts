@@ -1153,6 +1153,34 @@ describe('PaymentsService', () => {
     });
   });
 
+
+  it('reconciliation notification publish failure is thrown for recovery', async () => {
+    const failing = new PaymentsService(
+      paymentsRepo as never,
+      new FakeWalletRepo() as never,
+      ledgerRepo as never,
+      new FakeDatabase() as never,
+      () => '2.50',
+      async () => 'unknown',
+      async () => 'unknown',
+      undefined,
+      {},
+      async (_payment, options) => {
+        expect(options).toEqual({ durable: true });
+        throw new Error('redis down');
+      },
+    );
+    const unknown = await pay('1239999');
+    const resolved = await failing.resolveUnknownInTransaction(
+      undefined as never,
+      { id: support.id, role: 'support' },
+      unknown.reference,
+      'completed',
+      { billerCode: 'electroco', amount: '200.00', reason: 'settlement paid' },
+    );
+    await expect(
+      failing.notifyReconciliationSettled(resolved.payment),
+    ).rejects.toThrow('redis down');
+  });
+
 });
-
-

@@ -112,12 +112,16 @@ without it they are skipped.
   fee) in the same transaction.
 - **Unknown payments** keep funds held and are re-queried automatically
   (with a configurable retry command for the status query). They are
-  never refunded on a guess: only a definite biller answer or the
-  biller's complete daily settlement file resolves them. Settlement
-  paid completes the payment (charge/fee/commission), settlement
-  failed or absence from that biller's file for the settlement date
-  fails it and releases the hold; amount/biller mismatches and Hard
-  Case 7 stay flagged for support.
+  never refunded on a guess: only a definite biller answer or
+  settlement evidence resolves them. An explicit settlement paid
+  entry completes the payment (charge/fee/commission) and an
+  explicit failed entry fails it and releases the hold. Absence
+  from the file only fails an Unknown payment created on the
+  settlement date when the upload attests `fileComplete: true`,
+  the file is non-empty and that date has already ended in
+  Africa/Cairo; absence from today's or an unattested file is only
+  flagged. Amount/biller mismatches and Hard Case 7 stay flagged
+  for support.
 - **Limits, biller timeout, and retry delays** live in environment config
   (see `api/.env.example`), not in code.
 - **Service codes** for the fee module are the seeded fee-rule types:

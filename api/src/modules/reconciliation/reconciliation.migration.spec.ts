@@ -34,6 +34,21 @@ describe('reconciliation event migration 012', () => {
     expect(sql).toContain("'biller_mismatch'");
     expect(sql).toContain('Migration 012:');
     expect(sql).toContain('uq_reconciliation_reports_source_event');
+    expect(sql).toContain('file_fingerprint');
+    expect(sql).toContain(
+      'uq_reconciliation_settlement_file_fingerprint',
+    );
+    expect(sql).toContain('publish_dead_at');
+    expect(sql).toContain('last_publish_error');
+  });
+
+  it('validates partial-table structure instead of trusting it', () => {
+    expect(sql).toContain('must be NOT NULL');
+    expect(sql).toContain('PRIMARY KEY (event_id, reference)');
+    expect(sql).toContain(
+      'FOREIGN KEY (source_event_id) REFERENCES reconciliation_settlement_events(event_id)',
+    );
+    expect(sql).toContain('must be unique');
   });
 
   it('has no byte-order mark', () => {

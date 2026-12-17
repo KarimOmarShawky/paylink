@@ -16,17 +16,28 @@ import {
 // Rules:
 // - Unknown + settlement paid (same biller/amount) -> Completed.
 // - Unknown + settlement failed (same biller/amount) -> Failed.
-// - Unknown absent from its biller's complete file for a settlement
-//   date on/after its creation date -> Failed. The repository only
-//   supplies Unknown payments in that biller/date scope, plus every
-//   payment named by the file so biller mismatches can be flagged.
+// - Unknown absent from its biller's complete file for the Cairo
+//   date it was created -> Failed, but only when the caller passes
+//   resolveMissingUnknown (complete, non-empty file for a past
+//   settlement date). Otherwise absence is only flagged: a file for
+//   today, an empty file or an unattested file does not prove the
+//   biller never received the money. The repository only supplies
+//   in-scope missing payments, plus every payment named by the file
+//   so biller mismatches can be flagged.
+// - A payment settled from this file is counted in resolvedCount,
+//   never also as a difference, so the report counts do not overlap.
 // - Completed missing from the file, refunded/failed listed paid,
 //   amount/biller mismatches and duplicates stay differences. In
 //   particular Hard Case 7 (failed listed paid) is never auto-fixed.
+export interface CompareSettlementOptions {
+  resolveMissingUnknown?: boolean;
+}
+
 export function compareSettlement(
   billerCode: string,
   settlement: SettlementEntry[],
   paylinkPayments: PayLinkPaymentSnapshot[],
+  options: CompareSettlementOptions = {},
 ): ReconciliationResult {
   const differences: ReconciliationDifference[] = [];
   const resolutions: ReconciliationResolutionCandidate[] = [];
@@ -154,22 +165,30 @@ export function compareSettlement(
           'does not list it',
       });
     } else if (payment.status === 'unknown') {
-      differences.push({
-        reference: payment.reference,
-        differenceType: 'missing_from_settlement',
-        settlementAmount: null,
-        settlementStatus: null,
-        paylinkAmount: payment.amount,
-        paylinkStatus: payment.status,
-        detail:
-          'Unknown payment is absent from its biller settlement file; ' +
-          'reconciliation resolves it as failed and releases the hold',
-      });
-      resolutions.push({
-        reference: payment.reference,
-        outcome: 'failed',
-        reason: 'missing_from_settlement',
-      });
+      if (options.resolveMissingUnknown) {
+        // Counted once, as resolved; not also as a difference. If
+        // Payment Processing cannot settle it under locks, the
+        // service adds the difference then.
+        resolutions.push({
+          reference: payment.reference,
+          outcome: 'failed',
+          reason: 'missing_from_settlement',
+        });
+      } else {
+        differences.push({
+          reference: payment.reference,
+          differenceType: 'missing_from_settlement',
+          settlementAmount: null,
+          settlementStatus: null,
+          paylinkAmount: payment.amount,
+          paylinkStatus: payment.status,
+          detail:
+            'Unknown payment is absent from this settlement file, but ' +
+            'absence does not resolve it here: missing-Unknown ' +
+            'resolution needs a complete, non-empty file for a past ' +
+            'settlement date, so the hold stays until then',
+        });
+      }
     }
   }
 

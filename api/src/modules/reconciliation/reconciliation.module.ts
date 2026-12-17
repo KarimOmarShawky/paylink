@@ -71,8 +71,10 @@ export function registerReconciliationModuleConsumer(): () => void {
 }
 
 // Outbox relay: recover settlement intakes that did not reach Redis
-// or produced no report. Runs once at startup, then on an interval;
-// overlapping runs are safe because rows are claimed with a lease.
+// or produced no report, and resolution notifications whose durable
+// publish failed. Runs once at startup, then on an interval;
+// overlapping runs are safe because rows are claimed with a lease
+// and notification dedupe prevents a second customer message.
 export function startReconciliationOutboxRelay(): () => void {
   let running = false;
   const run = async (): Promise<void> => {
@@ -80,6 +82,7 @@ export function startReconciliationOutboxRelay(): () => void {
     running = true;
     try {
       await reconciliationService.publishPendingSettlementEvents();
+      await reconciliationService.recoverPendingResolutionNotifications();
     } catch (err) {
       logger.error('Settlement outbox relay failed', {
         error: err instanceof Error ? err.message : String(err),

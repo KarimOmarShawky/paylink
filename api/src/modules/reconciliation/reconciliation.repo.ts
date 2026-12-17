@@ -32,11 +32,20 @@ export interface SettlementEventRow {
   uploaded_by: string;
   uploaded_by_role: 'support' | 'admin';
   settlement: unknown;
+  file_fingerprint: string | null;
   received_at: Date;
   published_at: Date | null;
   publish_attempts: number;
   next_publish_attempt_at: Date | null;
+  publish_dead_at: Date | null;
+  last_publish_error: string | null;
 }
+
+const SETTLEMENT_EVENT_COLUMNS = `
+  event_id, uploaded_by, uploaded_by_role, settlement,
+  file_fingerprint, received_at, published_at, publish_attempts,
+  next_publish_attempt_at, publish_dead_at, last_publish_error
+`;
 
 const REPORT_COLUMNS = `
   id, biller_code, settlement_date::text AS settlement_date,
@@ -61,6 +70,10 @@ export class ReconciliationRepository {
   // Durable intake record, written before the event is published.
   // The consumer only trusts events that match this row, so a forged
   // Redis entry cannot invent an uploader identity for the audit log.
+  // Returns false when the event ID or the settlement-file
+  // fingerprint already exists, so the same file uploaded under a
+  // different Idempotency-Key is recognised as the same intake
+  // instead of creating a second report.
   async recordSettlementEvent(
     client: PoolClient,
     input: {
@@ -68,19 +81,22 @@ export class ReconciliationRepository {
       uploadedBy: string;
       uploadedByRole: 'support' | 'admin';
       settlement: unknown;
+      fileFingerprint: string;
     },
   ): Promise<boolean> {
     const result = await client.query(
       `INSERT INTO reconciliation_settlement_events
-         (event_id, uploaded_by, uploaded_by_role, settlement)
-       VALUES ($1::uuid, $2::uuid, $3, $4::jsonb)
-       ON CONFLICT (event_id) DO NOTHING
+         (event_id, uploaded_by, uploaded_by_role, settlement,
+          file_fingerprint)
+       VALUES ($1::uuid, $2::uuid, $3, $4::jsonb, $5)
+       ON CONFLICT DO NOTHING
        RETURNING event_id`,
       [
         input.eventId,
         input.uploadedBy,
         input.uploadedByRole,
         JSON.stringify(input.settlement),
+        input.fileFingerprint,
       ],
     );
     return result.rowCount === 1;
@@ -90,11 +106,22 @@ export class ReconciliationRepository {
     eventId: string,
   ): Promise<SettlementEventRow | null> {
     const result = await this.db.query<SettlementEventRow>(
-      `SELECT event_id, uploaded_by, uploaded_by_role, settlement,
-              published_at
+      `SELECT ${SETTLEMENT_EVENT_COLUMNS}
          FROM reconciliation_settlement_events
         WHERE event_id = $1::uuid`,
       [eventId],
+    );
+    return result.rows[0] ?? null;
+  }
+
+  async findSettlementEventByFingerprint(
+    fileFingerprint: string,
+  ): Promise<SettlementEventRow | null> {
+    const result = await this.db.query<SettlementEventRow>(
+      `SELECT ${SETTLEMENT_EVENT_COLUMNS}
+         FROM reconciliation_settlement_events
+        WHERE file_fingerprint = $1`,
+      [fileFingerprint],
     );
     return result.rows[0] ?? null;
   }
@@ -111,6 +138,8 @@ export class ReconciliationRepository {
     await this.db.query(
       `UPDATE reconciliation_settlement_events
           SET published_at = COALESCE(published_at, NOW()),
+              publish_dead_at = NULL,
+              last_publish_error = NULL,
               next_publish_attempt_at =
                 NOW() + ($2::int * INTERVAL '1 second')
         WHERE event_id = $1::uuid`,
@@ -118,19 +147,76 @@ export class ReconciliationRepository {
     );
   }
 
+  // Records a publish failure with backoff. Once attempts reach the
+  // cap the row is marked dead (publish_dead_at + last error) so the
+  // failure is visible and queryable instead of the relay silently
+  // giving up; a manual retry with the same Idempotency-Key resets it.
   async recordSettlementPublishFailure(
     eventId: string,
     delaySeconds: number,
     countAttempt = true,
+    maxAttempts?: number,
+    error?: string,
   ): Promise<void> {
     await this.db.query(
       `UPDATE reconciliation_settlement_events
           SET publish_attempts =
                 publish_attempts + CASE WHEN $3::boolean THEN 1 ELSE 0 END,
+              last_publish_error = COALESCE($5, last_publish_error),
+              publish_dead_at = CASE
+                WHEN $4::int IS NOT NULL
+                 AND publish_attempts
+                       + CASE WHEN $3::boolean THEN 1 ELSE 0 END >= $4::int
+                THEN COALESCE(publish_dead_at, NOW())
+                ELSE publish_dead_at
+              END,
               next_publish_attempt_at =
                 NOW() + ($2::int * INTERVAL '1 second')
         WHERE event_id = $1::uuid`,
-      [eventId, delaySeconds, countAttempt],
+      [eventId, delaySeconds, countAttempt, maxAttempts ?? null, error ?? null],
+    );
+  }
+
+  // Rows whose relay crashed after claiming the final attempt never
+  // get a failure record; mark them dead once their lease expires so
+  // they surface instead of sitting unprocessed forever.
+  async markExhaustedSettlementEventsDead(
+    maxAttempts: number,
+  ): Promise<number> {
+    const result = await this.db.query(
+      `UPDATE reconciliation_settlement_events event
+          SET publish_dead_at = NOW(),
+              last_publish_error = COALESCE(
+                last_publish_error,
+                'Settlement outbox relay attempts exhausted'
+              )
+        WHERE event.publish_attempts >= $1::int
+          AND event.publish_dead_at IS NULL
+          AND (
+            event.next_publish_attempt_at IS NULL
+            OR event.next_publish_attempt_at <= NOW()
+          )
+          AND NOT EXISTS (
+            SELECT 1
+              FROM reconciliation_processed_events processed
+             WHERE processed.event_id = event.event_id
+          )`,
+      [maxAttempts],
+    );
+    return result.rowCount ?? 0;
+  }
+
+  // Manual retry of a dead intake: clear the dead state so the
+  // upload path and relay can publish it again.
+  async resetDeadSettlementEvent(eventId: string): Promise<void> {
+    await this.db.query(
+      `UPDATE reconciliation_settlement_events
+          SET publish_attempts = 0,
+              publish_dead_at = NULL,
+              last_publish_error = NULL,
+              next_publish_attempt_at = NULL
+        WHERE event_id = $1::uuid AND publish_dead_at IS NOT NULL`,
+      [eventId],
     );
   }
 
@@ -156,6 +242,7 @@ export class ReconciliationRepository {
           SELECT event.event_id
             FROM reconciliation_settlement_events event
            WHERE event.publish_attempts < $2::int
+             AND event.publish_dead_at IS NULL
              AND (
                event.next_publish_attempt_at IS NULL
                OR event.next_publish_attempt_at <= NOW()
@@ -182,9 +269,10 @@ export class ReconciliationRepository {
          WHERE event.event_id = candidates.event_id
         RETURNING event.event_id, event.uploaded_by,
                   event.uploaded_by_role, event.settlement,
-                  event.received_at, event.published_at,
-                  event.publish_attempts,
-                  event.next_publish_attempt_at
+                  event.file_fingerprint, event.received_at,
+                  event.published_at, event.publish_attempts,
+                  event.next_publish_attempt_at,
+                  event.publish_dead_at, event.last_publish_error
       `,
       [
         input.limit,
@@ -201,35 +289,36 @@ export class ReconciliationRepository {
   //   reference belonging to another biller is flagged, not matched;
   // - completed payments for this biller created on the settlement
   //   date (Africa/Cairo), so one missing from the file is flagged;
-  // - Unknown payments for this biller created on/before the
-  //   settlement date, so absence from the complete daily file can
-  //   resolve them as failed under brief 2.5. Unknown payments from
-  //   other billers or created after the settlement date are out of
-  //   scope and are never touched by this file.
-  async listPaymentsForReport(input: {
-    references: string[];
-    settlementDate: string;
-    billerCode: string;
-  }): Promise<PayLinkPaymentSnapshot[]> {
-    const result = await this.db.query<PayLinkPaymentSnapshot>(
+  // - Unknown payments for this biller created on the settlement
+  //   date (Africa/Cairo), so absence is at least flagged. Whether
+  //   absence also resolves them as failed is decided by the
+  //   service/compare gate (complete, non-empty, past-date file):
+  //   absence from that day's complete file is the brief 2.5
+  //   evidence that the biller did not receive them. An Unknown
+  //   payment created on another date is never resolved by absence
+  //   from this file, because a daily file only lists that day's
+  //   receipts; it can still be resolved by an explicit entry.
+  // Runs on the caller's transaction client when given, so the
+  // comparison snapshot and the report share one transaction.
+  async listPaymentsForReport(
+    input: {
+      references: string[];
+      settlementDate: string;
+      billerCode: string;
+    },
+    client?: PoolClient,
+  ): Promise<PayLinkPaymentSnapshot[]> {
+    const executor = client ?? this.db;
+    const result = await executor.query<PayLinkPaymentSnapshot>(
       `
         SELECT reference, amount::text AS amount, status, biller_code
         FROM payments
         WHERE reference = ANY($1::text[])
            OR (
              lower(biller_code) = lower($2)
-             AND (
-               (
-                 status = 'completed'
-                 AND (created_at AT TIME ZONE 'Africa/Cairo')::date
-                       = $3::date
-               )
-               OR (
-                 status = 'unknown'
-                 AND (created_at AT TIME ZONE 'Africa/Cairo')::date
-                       <= $3::date
-               )
-             )
+             AND (created_at AT TIME ZONE 'Africa/Cairo')::date
+                   = $3::date
+             AND status IN ('completed', 'unknown')
            )
       `,
       [input.references, input.billerCode, input.settlementDate],
@@ -363,6 +452,30 @@ export class ReconciliationRepository {
         WHERE event_id = $1::uuid AND notified_at IS NULL
         ORDER BY reference ASC`,
       [eventId],
+    );
+    return result.rows;
+  }
+
+  async listAllUnnotifiedResolutions(
+    limit = 50,
+  ): Promise<
+    Array<{
+      event_id: string;
+      reference: string;
+      outcome: 'completed' | 'failed';
+    }>
+  > {
+    const result = await this.db.query<{
+      event_id: string;
+      reference: string;
+      outcome: 'completed' | 'failed';
+    }>(
+      `SELECT event_id, reference, outcome
+         FROM reconciliation_resolutions
+        WHERE notified_at IS NULL
+        ORDER BY created_at ASC, reference ASC
+        LIMIT $1::int`,
+      [limit],
     );
     return result.rows;
   }

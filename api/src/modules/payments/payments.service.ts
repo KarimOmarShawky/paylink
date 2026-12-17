@@ -33,7 +33,11 @@ import {
   simulatedBillerStatusQuery,
 } from './payments.simulated-biller';
 import { isValidIdempotencyKey } from '../../lib/idempotency/idempotency-key';
-import { publishPaymentSettledFromPayment } from '../notification/notification.payment-events';
+import {
+  paymentEvents,
+  publishPaymentSettledFromPayment,
+} from '../notification/notification.payment-events';
+import type { PublishOptions } from '../../lib/events/event-bus';
 import { AuditAction } from '../audit/audit.model';
 import type { AuditWriter } from '../audit/audit.service';
 import type { VelocityService } from '../fraud/velocity.service';
@@ -79,7 +83,9 @@ export class PaymentsService {
     private readonly hooks: PaymentsHooks = {},
     private readonly publishPaymentSettled: (
       payment: Payment,
-    ) => Promise<boolean | void> = publishPaymentSettledFromPayment,
+      options?: PublishOptions,
+    ) => Promise<boolean | void> = (payment, options) =>
+      publishPaymentSettledFromPayment(payment, paymentEvents, options),
   ) { }
 
   async createPayment(
@@ -691,19 +697,30 @@ export class PaymentsService {
   }
 
   // Post-commit notification for a payment settled inside another
-  // module's transaction. Duplicate notification rows are prevented by
-  // the notification module's payment/event/channel unique index.
+  // module's transaction. Unlike the normal payment path this throws
+  // when the durable publish fails (Redis down, dispatch failure), so
+  // reconciliation does not mark the resolution notified and its
+  // recovery sweep retries it. Duplicate notification rows are
+  // prevented by the notification module's unique index.
   async notifyReconciliationSettled(payment: Payment): Promise<void> {
-    await this.notifyPaymentSettled(payment);
+    const published = await this.publishPaymentSettled(payment, {
+      durable: true,
+    });
+    if (published === false) {
+      throw new Error(
+        `Payment ${payment.reference} is not in a notifiable state (${payment.status})`,
+      );
+    }
   }
 
   async notifyReconciliationSettledByReference(
     reference: string,
   ): Promise<void> {
     const payment = await this.paymentsRepository.findByReference(reference);
-    if (payment) {
-      await this.notifyPaymentSettled(payment);
+    if (!payment) {
+      throw new Error(`Payment ${reference} not found for notification`);
     }
+    await this.notifyReconciliationSettled(payment);
   }
 
   // Recovery sweep (hard case 2): a payment still in

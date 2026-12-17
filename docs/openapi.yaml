@@ -413,13 +413,18 @@ paths:
   /reconciliation/settlement-files:
     post:
       summary: |
-        Receive one biller's complete daily settlement file
-        asynchronously (support/admin, FR-26). The file is recorded
-        and audit-logged, then published durably as
+        Receive one biller's daily settlement file asynchronously
+        (support/admin, FR-26). The file is recorded and
+        audit-logged, then published durably as
         SettlementFileReceived to Redis Streams; the consumer creates
         the report and resolves Unknown payments from settlement
-        evidence (paid -> completed, failed/absent -> failed with
-        hold release). Mismatches stay flagged.
+        evidence: explicit paid -> completed, explicit failed ->
+        failed with hold release. Absence only resolves Unknown
+        payments created on the settlement date when fileComplete is
+        true, the file is non-empty and the date has ended in
+        Africa/Cairo; otherwise absence is flagged only. The same
+        file under a different Idempotency-Key returns the original
+        event with duplicate true. Mismatches stay flagged.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -966,7 +971,8 @@ components:
       required: [billerCode, settlementDate, entries]
       properties:
         billerCode: { type: string, minLength: 1, maxLength: 50, example: electroco, description: Required; one settlement file belongs to one biller }
-        settlementDate: { type: string, format: date }
+        settlementDate: { type: string, format: date, description: 'Not in the future (Africa/Cairo)' }
+        fileComplete: { type: boolean, default: false, description: 'Attests this is the biller complete file for settlementDate; required, with a non-empty file and a past settlementDate, before absence can resolve Unknown payments as failed' }
         entries:
           type: array
           maxItems: 10000

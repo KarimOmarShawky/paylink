@@ -24,6 +24,7 @@ describe('settlement file producer to consumer', () => {
       settlement: {
         billerCode: 'electroco',
         settlementDate: '2026-12-17',
+      fileComplete: false,
         entries: [{ reference: 'PAY-001', amount: '100.00', status: 'paid' }],
       },
     };
