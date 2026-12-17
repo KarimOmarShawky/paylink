@@ -8,6 +8,18 @@ jest.mock('../../lib/auth/jwt', () => ({
 import { UserService } from './user.service';
 import { RegisterUserDTOType } from './user.dto';
 import { Role, User, UserStatus, VerificationLevel } from './user.model';
+const admin = { id: 'admin-1', role: 'admin' };
+class FakeAudit {
+  entries: Array<Record<string, unknown>> = [];
+  async record(_client: unknown, entry: Record<string, unknown>) {
+    this.entries.push(entry);
+  }
+}
+const fakeDatabase = {
+  transaction: async <T,>(work: (client: never) => Promise<T>): Promise<T> =>
+    work(undefined as never),
+};
+
 
 const makeUser = (over: Partial<User> = {}): User => ({
   id: 'u1',
@@ -126,14 +138,17 @@ describe('UserService', () => {
   let repo: FakeRepo;
   let walletRepo: FakeWalletRepo;
   let service: UserService;
+  let audit: FakeAudit;
 
   beforeEach(() => {
     repo = new FakeRepo();
     walletRepo = new FakeWalletRepo();
+    audit = new FakeAudit();
     service = new UserService(
       repo as never,
       walletRepo as never,
       new FakeDatabase(repo, walletRepo) as never,
+      audit as never,
     );
   });
 
@@ -179,7 +194,8 @@ describe('UserService', () => {
 
   it('rejects login for blocked user (403)', async () => {
     const dto = await service.register(registerData);
-    await service.blockUser(dto.id, { reason: 'test' });
+    await service.blockUser(admin, dto.id, { reason: 'test' });
+    expect(audit.entries).toContainEqual(expect.objectContaining({ actorId: 'admin-1', action: 'user.blocked', entityReference: dto.id, reason: 'test' }));
     await expect(
       service.login({ email: 'karim@example.com', password: 'secret123' }),
     ).rejects.toMatchObject({ statusCode: 403 });

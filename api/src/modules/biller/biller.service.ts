@@ -1,4 +1,7 @@
+import type { Database } from '../../lib/db';
 import { AppError } from '../../lib/error/error';
+import { AuditAction } from '../audit/audit.model';
+import type { AuditWriter } from '../audit/audit.service';
 import {
   CreateBillerDTOType,
   UpdateBillerDTOType,
@@ -22,14 +25,40 @@ export interface CatalogBiller extends Biller {
 }
 
 export class BillerService {
-  constructor(private readonly billerRepository: BillerRepository) {}
+  constructor(
+    private readonly billerRepository: BillerRepository,
+    private readonly database?: Pick<Database, 'transaction'>,
+    private readonly auditWriter?: AuditWriter,
+  ) {}
 
-  async createBiller(data: CreateBillerDTOType): Promise<Biller> {
+  private requireAudit(): {
+    database: Pick<Database, 'transaction'>;
+    auditWriter: AuditWriter;
+  } {
+    if (!this.database || !this.auditWriter) {
+      throw new AppError('Audit log is not configured', 500, false);
+    }
+    return { database: this.database, auditWriter: this.auditWriter };
+  }
+
+  async createBiller(
+    actor: { id: string; role: string },
+    data: CreateBillerDTOType,
+  ): Promise<Biller> {
+    const { database, auditWriter } = this.requireAudit();
     const existing = await this.billerRepository.findByCode(data.code);
     if (existing) throw new AppError('Biller code already exists', 409);
-
     try {
-      return await this.billerRepository.createBiller(data);
+      return await database.transaction(async (client) => {
+        const created = await this.billerRepository.createBiller(data, client);
+        await auditWriter.record(client, {
+          actorId: actor.id, actorRole: actor.role,
+          action: AuditAction.BillerCreated, entityType: 'biller',
+          entityReference: created.id, amount: null, reason: null,
+          metadata: { code: created.code, name: created.name, protocol: created.protocol, status: created.status, timeoutSeconds: created.timeout_seconds },
+        });
+        return created;
+      });
     } catch (err) {
       if ((err as { code?: string }).code === UNIQUE_VIOLATION) {
         throw new AppError('Biller code already exists', 409);
@@ -48,16 +77,42 @@ export class BillerService {
     return biller;
   }
 
-  async updateBiller(id: string, data: UpdateBillerDTOType): Promise<Biller> {
-    await this.getBillerById(id);
-    const updated = await this.billerRepository.updateBiller(id, data);
-    if (!updated) throw new AppError('Biller could not be updated', 409);
-    return updated;
+  async updateBiller(
+    actor: { id: string; role: string },
+    id: string,
+    data: UpdateBillerDTOType,
+  ): Promise<Biller> {
+    const { database, auditWriter } = this.requireAudit();
+    const before = await this.getBillerById(id);
+    return database.transaction(async (client) => {
+      const updated = await this.billerRepository.updateBiller(id, data, client);
+      if (!updated) throw new AppError('Biller could not be updated', 409);
+      await auditWriter.record(client, {
+        actorId: actor.id, actorRole: actor.role,
+        action: AuditAction.BillerUpdated, entityType: 'biller',
+        entityReference: id, amount: null, reason: null,
+        metadata: { before, after: updated },
+      });
+      return updated;
+    });
   }
 
-  async createService(data: CreateServiceDTOType): Promise<Service> {
+  async createService(
+    actor: { id: string; role: string },
+    data: CreateServiceDTOType,
+  ): Promise<Service> {
+    const { database, auditWriter } = this.requireAudit();
     await this.getBillerById(data.biller_id);
-    return this.billerRepository.createService(data);
+    return database.transaction(async (client) => {
+      const created = await this.billerRepository.createService(data, client);
+      await auditWriter.record(client, {
+        actorId: actor.id, actorRole: actor.role,
+        action: AuditAction.BillerServiceCreated, entityType: 'biller_service',
+        entityReference: created.id, amount: null, reason: null,
+        metadata: { billerId: created.biller_id, serviceType: created.service_type, name: created.name, minAmount: created.min_amount, maxAmount: created.max_amount, isActive: created.is_active },
+      });
+      return created;
+    });
   }
 
   async getServicesByBillerId(billerId: string): Promise<Service[]> {
@@ -65,29 +120,52 @@ export class BillerService {
     return this.billerRepository.findServicesByBillerId(billerId);
   }
 
-  async updateService(id: string, data: UpdateServiceDTOType): Promise<Service> {
+  async updateService(
+    actor: { id: string; role: string },
+    id: string,
+    data: UpdateServiceDTOType,
+  ): Promise<Service> {
+    const { database, auditWriter } = this.requireAudit();
     const current = await this.billerRepository.findServiceById(id);
     if (!current) throw new AppError('Service not found', 404);
-
     const min = data.min_amount ?? current.min_amount;
     const max = data.max_amount ?? current.max_amount;
     if (amountToPiastres(max) < amountToPiastres(min)) {
       throw new AppError('Maximum amount must be greater than or equal to minimum amount', 422);
     }
-
-    const updated = await this.billerRepository.updateService(id, data);
-    if (!updated) throw new AppError('Service could not be updated', 409);
-    return updated;
+    return database.transaction(async (client) => {
+      const updated = await this.billerRepository.updateService(id, data, client);
+      if (!updated) throw new AppError('Service could not be updated', 409);
+      await auditWriter.record(client, {
+        actorId: actor.id, actorRole: actor.role,
+        action: AuditAction.BillerServiceUpdated, entityType: 'biller_service',
+        entityReference: id, amount: null, reason: null,
+        metadata: { before: current, after: updated },
+      });
+      return updated;
+    });
   }
 
-  async createInputField(data: CreateInputFieldDTOType): Promise<InputField> {
+  async createInputField(
+    actor: { id: string; role: string },
+    data: CreateInputFieldDTOType,
+  ): Promise<InputField> {
+    const { database, auditWriter } = this.requireAudit();
     const service = await this.billerRepository.findServiceById(data.service_id);
     if (!service) throw new AppError('Service not found', 404);
-
-    return this.billerRepository.createInputField({
-      ...data,
-      validation_regex: data.validation_regex ?? null,
-      is_required: data.is_required ?? true,
+    return database.transaction(async (client) => {
+      const created = await this.billerRepository.createInputField({
+        ...data,
+        validation_regex: data.validation_regex ?? null,
+        is_required: data.is_required ?? true,
+      }, client);
+      await auditWriter.record(client, {
+        actorId: actor.id, actorRole: actor.role,
+        action: AuditAction.BillerInputFieldCreated, entityType: 'biller_input_field',
+        entityReference: created.id, amount: null, reason: null,
+        metadata: { serviceId: created.service_id, fieldName: created.field_name, label: created.label, validationRegex: created.validation_regex, isRequired: created.is_required },
+      });
+      return created;
     });
   }
 
@@ -98,14 +176,24 @@ export class BillerService {
   }
 
   async updateInputField(
+    actor: { id: string; role: string },
     id: string,
     data: UpdateInputFieldDTOType,
   ): Promise<InputField> {
+    const { database, auditWriter } = this.requireAudit();
     const current = await this.billerRepository.findInputFieldById(id);
     if (!current) throw new AppError('Input field not found', 404);
-    const updated = await this.billerRepository.updateInputField(id, data);
-    if (!updated) throw new AppError('Input field could not be updated', 409);
-    return updated;
+    return database.transaction(async (client) => {
+      const updated = await this.billerRepository.updateInputField(id, data, client);
+      if (!updated) throw new AppError('Input field could not be updated', 409);
+      await auditWriter.record(client, {
+        actorId: actor.id, actorRole: actor.role,
+        action: AuditAction.BillerInputFieldUpdated, entityType: 'biller_input_field',
+        entityReference: id, amount: null, reason: null,
+        metadata: { before: current, after: updated },
+      });
+      return updated;
+    });
   }
 
   // Customer-facing catalog contains only active billers and active services.

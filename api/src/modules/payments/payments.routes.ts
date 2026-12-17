@@ -11,11 +11,20 @@ import { startPaymentRecoveryScheduler } from './payments.scheduler';
 import { FeeRepository } from '../fee/fee.repo';
 import { FeeService } from '../fee/fee.service';
 import type { FeeCalculator } from './payments.ports';
+import { AuditRepository } from '../audit/audit.repo';
+import { AuditService } from '../audit/audit.service';
+import {
+  createDefaultBillerExecutor,
+  createDefaultBillerStatusQuery,
+} from '../biller_integration';
+import { VelocityService } from '../fraud/velocity.service';
+import { PAYMENT_CONFIG } from './payments.config';
 
 // Wire the payments module: repositories -> service -> controller.
-// Nada's Fees module is plugged in as the fee calculator below; the
-// biller executor still uses its simulated default until the Biller
-// Integration module is merged.
+// Nada's Fees module is plugged in as the fee calculator below (fee +
+// agent commission), and the real Biller Integration adapters
+// (ElectroCo/AquaCo/TopUpNet) execute and re-query payments; the
+// simulated biller is no longer used by the running API.
 const database = Database.getInstance();
 const feeRepository = new FeeRepository(database.getPool());
 const feeService = new FeeService(feeRepository);
@@ -41,6 +50,18 @@ const paymentsService = new PaymentsService(
   ledgerRepository,
   database,
   feeCalculator,
+  createDefaultBillerExecutor(),
+  createDefaultBillerStatusQuery(),
+  PAYMENT_CONFIG,
+  {
+    // FR-19 velocity + FR-25 audit, wired for real here.
+    velocity: new VelocityService(paymentsRepository, {
+      maxPayments: PAYMENT_CONFIG.velocityMaxPayments,
+      windowSeconds: PAYMENT_CONFIG.velocityWindowSeconds,
+      blockMinutes: PAYMENT_CONFIG.velocityBlockMinutes,
+    }),
+    audit: new AuditService(new AuditRepository(database.getPool())),
+  },
 );
 const paymentsController = new PaymentsController(paymentsService);
 
