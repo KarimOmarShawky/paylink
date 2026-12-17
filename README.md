@@ -13,26 +13,28 @@ money-moving request is idempotent.
 
 - **Express 5 + TypeScript** on Node.js
 - **PostgreSQL 16** — exact `NUMERIC(19,2)` money, ledger-derived balances
-- **Redis 7** — idempotency cache today; **Redis Streams** is the planned
-  event bus for asynchronous notifications/reconciliation events
+- **Redis 7** — idempotency cache and the **Redis Streams** event bus
+  for asynchronous notification and reconciliation events
 - **Docker Compose** for the full local stack, **GitHub Actions** for CI
 
 ## Run it
 
 Honest status: the brief asks for a README that lets a stranger run the
 system with two commands. That is **not true yet** — starting the containers
-takes the two commands below, but on a fresh database a third, manual
+takes the command below, but on a fresh database a manual
 first-run step (applying the SQL migrations) is still required before the
 user/payment endpoints work, because migrations are not applied
 automatically. Until migration-on-startup (or an equivalent one-command
 setup) lands, do not describe this as a two-command run.
 
 ```bash
-cd api
 docker compose up --build
 ```
 
-That starts the API on <http://localhost:3000> with PostgreSQL and Redis.
+Run it from the repository root: the root Compose file starts the API
+on <http://localhost:3000> with PostgreSQL, Redis and the three mock
+billers (ElectroCo, AquaCo, TopUpNet). The Compose file inside `api/`
+starts only the API, PostgreSQL and Redis, without the mock billers.
 Optional check that it is alive:
 
 ```bash
@@ -44,14 +46,14 @@ curl http://localhost:3000/health
 Migrations are plain SQL in `api/src/lib/migrations/` and are not applied
 automatically yet, so on a fresh database the API starts and `/health`
 answers, but the user/payment endpoints fail until the tables exist.
-Run the migrations once, in filename order (`001` user through `010`
-audit/reconciliation, including `004` biller catalog, `007`
-notifications, `008` refund requests and `009` agent commission), from
-inside the `api/` folder you are already in:
+Run the migrations once, in filename order (`001` user through `012`
+reconciliation events, including `004` biller catalog, `007`
+notifications, `008` refund requests, `009` agent commission and
+`011` notification dedupe), from the repository root:
 
 ```bash
-for f in src/lib/migrations/*.sql; do
-  docker compose exec -T db psql -U paylink -d paylink_db < "$f"
+for f in api/src/lib/migrations/*.sql; do
+  docker compose exec -T db psql -U paylink -d paylink < "$f"
 done
 ```
 
@@ -94,7 +96,7 @@ without it they are skipped.
 | `refunds` | Customer refund requests for completed payments, support-approved (FR-27); an approved refund returns the bill amount only, PayLink keeps the fee |
 | `fraud` | Velocity rule (FR-19): more than 5 payments in 60 seconds blocks the account for 10 minutes (config) |
 | `audit` | Append-only audit log of money movements and admin actions (FR-25), support/admin read |
-| `reconciliation` | Settlement-file comparison reports flagging differences for support (FR-26); flags only, never settles by itself |
+| `reconciliation` | Settlement-file intake over Redis Streams plus comparison reports flagging differences for support (FR-26); flags only, never settles by itself |
 
 ## Key design points
 
@@ -123,7 +125,7 @@ without it they are skipped.
 ## Docs
 
 - Architecture and ADRs: `docs/`
-- Requirements: `docs/requirements.md` (also restored at `api/requirements.md`)
+- Requirements: `docs/requirements.md`
 - API code: `api/src/` (`modules/`, `lib/`, `routes.ts`)
 
 ## Deployment

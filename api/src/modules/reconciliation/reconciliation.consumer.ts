@@ -1,27 +1,24 @@
-import type { AuthenticatedUser } from '../../lib/auth/auth.middleware';
 import { appEventBus, type EventBus } from '../../lib/events/event-bus';
-import { CreateReconciliationReportDTO } from './reconciliation.dto';
-import { SETTLEMENT_FILE_RECEIVED, type SettlementFileReceivedPayload } from './reconciliation.events';
+import {
+  SETTLEMENT_FILE_RECEIVED,
+  SettlementFileReceivedPayloadDTO,
+} from './reconciliation.events';
 import type { ReconciliationService } from './reconciliation.service';
 
 export function registerReconciliationConsumer(
-  service: ReconciliationService,
+  service: Pick<ReconciliationService, 'processSettlementEvent'>,
   bus: EventBus = appEventBus,
 ): () => void {
-  return bus.subscribe<SettlementFileReceivedPayload>(
+  return bus.subscribe<unknown>(
     SETTLEMENT_FILE_RECEIVED,
     async (payload) => {
-      const parsed = CreateReconciliationReportDTO.safeParse(payload.settlement);
+      const parsed = SettlementFileReceivedPayloadDTO.safeParse(payload);
       if (!parsed.success) {
+        // Throwing leaves the Redis entry pending; after the bounded
+        // delivery attempts it is dead-lettered by the event bus.
         throw new Error('Invalid settlement file event payload');
       }
-
-      const uploadedBy: AuthenticatedUser = {
-        id: payload.uploadedBy.id,
-        role: payload.uploadedBy.role,
-      };
-
-      await service.createReport(uploadedBy, parsed.data, payload.eventId);
+      await service.processSettlementEvent(parsed.data);
     },
   );
 }

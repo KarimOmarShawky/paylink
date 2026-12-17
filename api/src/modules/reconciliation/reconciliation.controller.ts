@@ -28,6 +28,35 @@ export class ReconciliationController {
     private readonly reconciliationService: ReconciliationService,
   ) {}
 
+  // POST /reconciliation/settlement-files (support/admin only)
+  // Async intake: records the file, publishes SettlementFileReceived
+  // to Redis Streams, and the consumer creates the report. The
+  // Idempotency-Key must be a UUID and becomes the event ID.
+  receiveSettlementFile = async (
+    req: AuthRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      if (!req.user) {
+        throw new AppError('Authentication token is required', 401);
+      }
+      const eventId = parse(
+        z.string().uuid('Idempotency-Key must be a UUID'),
+        req.header('Idempotency-Key'),
+      );
+      const data = parse(CreateReconciliationReportDTO, req.body);
+      const result = await this.reconciliationService.receiveSettlementFile(
+        req.user,
+        data,
+        eventId,
+      );
+      res.status(202).json(result);
+    } catch (err) {
+      next(err);
+    }
+  };
+
   // POST /reconciliation/reports (support/admin only)
   createReport = async (
     req: AuthRequest,

@@ -35,13 +35,8 @@ git switch --detach <known-good-commit-sha>
 
 ### Step 3: Build the API Image Locally
 
-Move to the API directory:
-
-```bash
-cd api
-```
-
-Build the API service:
+From the repository root (the root Compose file is the full stack,
+including the mock billers), build the API service:
 
 ```bash
 docker compose build app

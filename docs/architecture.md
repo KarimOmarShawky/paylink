@@ -46,9 +46,17 @@ The TopUpNet callback also reaches Payment Processing through a small interface 
 | PaymentCompleted | Payment Processing | Notifications |
 | PaymentFailed | Payment Processing | Notifications |
 | PaymentRejected | Payment Processing | Notifications |
-| Reconciliation result | Reconciliation | Payment Processing |
+| SettlementFileReceived | Reconciliation intake (`POST /reconciliation/settlement-files`) | Reconciliation consumer |
 
-Reconciliation runs nightly or when the settlement file arrives. It does not listen to payment events. It publishes its results so Payment Processing can update payments.
+Reconciliation runs when a settlement file arrives. A support/admin
+upload is recorded in the database first, then published as
+`SettlementFileReceived` to Redis Streams after the transaction
+commits; the consumer verifies the event against the recorded intake
+row and creates the difference report exactly once per event ID. It
+does not listen to payment events. Reports are flagging-only:
+publishing a reconciliation result back to Payment Processing to
+update Unknown payments is not implemented yet, so an Unknown payment
+waits for a human decision instead of being settled automatically.
 
 For Unknown payments, the customer receives a response saying the payment is still being processed.
 

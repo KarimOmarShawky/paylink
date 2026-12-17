@@ -410,6 +410,40 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/AuditEntry' }
         '403': { $ref: '#/components/responses/Error' }
+  /reconciliation/settlement-files:
+    post:
+      summary: |
+        Receive a settlement file asynchronously (support/admin, FR-26).
+        The file is recorded, then published as SettlementFileReceived
+        to Redis Streams; the consumer creates the difference report.
+        Flags only: no payment is completed, failed or refunded.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: UUID that becomes the event ID; retrying with the same key and body republishes the same event without a second report.
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SettlementFile' }
+      responses:
+        '202':
+          description: Settlement file accepted for reconciliation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [eventId, status, duplicate]
+                properties:
+                  eventId: { type: string, format: uuid }
+                  status: { type: string, enum: [accepted] }
+                  duplicate: { type: boolean }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /reconciliation/reports:
     post:
       summary: |
@@ -420,24 +454,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [settlementDate, entries]
-              properties:
-                billerCode: { type: string, example: electroco }
-                settlementDate: { type: string, format: date }
-                entries:
-                  type: array
-                  maxItems: 10000
-                  items:
-                    type: object
-                    required: [reference, amount, status]
-                    properties:
-                      reference: { type: string }
-                      amount:
-                        description: Bill amount, without PayLink fee
-                        allOf: [{ $ref: '#/components/schemas/Money' }]
-                      status: { type: string, enum: [paid, failed] }
+            schema: { $ref: '#/components/schemas/SettlementFile' }
       responses:
         '201':
           description: Report with flagged differences
@@ -922,6 +939,24 @@ components:
         reason: { type: string, nullable: true }
         metadata: { type: object }
         createdAt: { type: string, format: date-time }
+    SettlementFile:
+      type: object
+      required: [settlementDate, entries]
+      properties:
+        billerCode: { type: string, example: electroco }
+        settlementDate: { type: string, format: date }
+        entries:
+          type: array
+          maxItems: 10000
+          items:
+            type: object
+            required: [reference, amount, status]
+            properties:
+              reference: { type: string }
+              amount:
+                description: Bill amount, without PayLink fee
+                allOf: [{ $ref: '#/components/schemas/Money' }]
+              status: { type: string, enum: [paid, failed] }
     ReconciliationReport:
       type: object
       properties:

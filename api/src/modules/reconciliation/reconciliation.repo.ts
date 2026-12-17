@@ -25,6 +25,14 @@ export interface ReconciliationItemRow {
   detail: string;
 }
 
+export interface SettlementEventRow {
+  event_id: string;
+  uploaded_by: string;
+  uploaded_by_role: 'support' | 'admin';
+  settlement: unknown;
+  published_at: Date | null;
+}
+
 const REPORT_COLUMNS = `
   id, biller_code, settlement_date::text AS settlement_date,
   created_by, settlement_count, matched_count, difference_count,
@@ -43,6 +51,56 @@ export class ReconciliationRepository {
       [eventId],
     );
     return result.rowCount === 1;
+  }
+
+  // Durable intake record, written before the event is published.
+  // The consumer only trusts events that match this row, so a forged
+  // Redis entry cannot invent an uploader identity for the audit log.
+  async recordSettlementEvent(
+    client: PoolClient,
+    input: {
+      eventId: string;
+      uploadedBy: string;
+      uploadedByRole: 'support' | 'admin';
+      settlement: unknown;
+    },
+  ): Promise<boolean> {
+    const result = await client.query(
+      `INSERT INTO reconciliation_settlement_events
+         (event_id, uploaded_by, uploaded_by_role, settlement)
+       VALUES ($1::uuid, $2::uuid, $3, $4::jsonb)
+       ON CONFLICT (event_id) DO NOTHING
+       RETURNING event_id`,
+      [
+        input.eventId,
+        input.uploadedBy,
+        input.uploadedByRole,
+        JSON.stringify(input.settlement),
+      ],
+    );
+    return result.rowCount === 1;
+  }
+
+  async findSettlementEvent(
+    eventId: string,
+  ): Promise<SettlementEventRow | null> {
+    const result = await this.db.query<SettlementEventRow>(
+      `SELECT event_id, uploaded_by, uploaded_by_role, settlement,
+              published_at
+         FROM reconciliation_settlement_events
+        WHERE event_id = $1::uuid`,
+      [eventId],
+    );
+    return result.rows[0] ?? null;
+  }
+
+  async markSettlementEventPublished(eventId: string): Promise<void> {
+    await this.db.query(
+      `UPDATE reconciliation_settlement_events
+          SET published_at = COALESCE(published_at, NOW())
+        WHERE event_id = $1::uuid`,
+      [eventId],
+    );
   }
 
   // PayLink side of one report: every payment the settlement file
