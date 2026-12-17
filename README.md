@@ -125,3 +125,7 @@ without it they are skipped.
 - Architecture and ADRs: `docs/`
 - Requirements: `docs/requirements.md` (also restored at `api/requirements.md`)
 - API code: `api/src/` (`modules/`, `lib/`, `routes.ts`)
+
+## Deployment
+
+See [Deployment Guide](docs/deployment.md) for setup, migrations, health checks, CI/CD, and rollback instructions.
