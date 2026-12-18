@@ -19,6 +19,7 @@ export const AuditAction = {
   UserUnblocked: 'user.unblocked',
   FeeRuleUpdated: 'fee_rule.updated',
   FeePromotionCreated: 'fee_promotion.created',
+  LimitsUpdated: 'limits.updated',
   BillerCreated: 'biller.created',
   BillerUpdated: 'biller.updated',
   BillerServiceCreated: 'biller_service.created',
@@ -44,6 +45,7 @@ export interface AuditEntryInput {
     | 'refund_request'
     | 'fee_rule'
     | 'fee_promotion'
+    | 'transaction_limits'
     | 'biller'
     | 'biller_service'
     | 'biller_input_field';

@@ -1,4 +1,5 @@
 import type { AuthenticatedUser } from '../../lib/auth/auth.middleware';
+import type { DbExecutor } from '../../lib/db';
 import { CreatePaymentDTOType } from './payments.dto';
 import { Payment } from './payments.model';
 
@@ -29,3 +30,17 @@ export type BillerExecutor = (payment: Payment) => Promise<BillerOutcome>;
 // biller for the final answer without paying again. The Biller
 // Integration module provides the real implementation.
 export type BillerStatusQuery = (payment: Payment) => Promise<BillerOutcome>;
+
+// FR-24 configurable transaction limits (min, max, basic/verified daily
+// limits). Wired in payments.routes.ts from LimitsService so admin edits
+// apply to new payments immediately without redeploying.
+export interface PaymentLimits {
+  minAmount: string;
+  maxAmount: string;
+  basicDailyLimit: string;
+  verifiedDailyLimit: string;
+}
+
+export type LimitsReader = (
+  executor?: DbExecutor,
+) => PaymentLimits | Promise<PaymentLimits>;
