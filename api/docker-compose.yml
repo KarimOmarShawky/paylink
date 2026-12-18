@@ -8,6 +8,7 @@ services:
       - "3000:3000"
     environment:
       PORT: 3000
+      RUN_MIGRATIONS_ON_STARTUP: "true"
       DATABASE_URL: postgresql://paylink:${POSTGRES_PASSWORD:-paylink_pass}@db:5432/paylink_db
       REDIS_HOST: redis
       REDIS_PORT: 6379

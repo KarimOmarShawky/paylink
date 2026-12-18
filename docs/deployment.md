@@ -25,26 +25,26 @@ so a biller outage does not stop the API or payments to other billers.
 
 ## Database migrations
 
-On the current `main`, migrations are **not** applied automatically.
-On a fresh database, apply the SQL files in `api/src/lib/migrations/`
-once, in filename order (`001` through `012`, including
-`011_notification_dedupe_index.sql` and
-`012_reconciliation_processed_events.sql`), from the repository root:
-
-```bash
-for f in api/src/lib/migrations/*.sql; do
-  docker compose exec -T db psql -U paylink -d paylink < "$f"
-done
-```
+Migrations are applied automatically on startup. Before the API
+opens its port, it applies any pending SQL files in
+`api/src/lib/migrations/` in numeric filename order (`001` through
+`012`, including `011_notification_dedupe_index.sql` and
+`012_reconciliation_processed_events.sql`), then checks the
+idempotent seed. Applied migrations are recorded with checksums in
+`schema_migrations`; an existing manually migrated database is
+baselined instead of being recreated, a partially present known
+migration stops startup with a clear error, and future numbered
+migrations are discovered automatically. Do not also run the
+migrations by hand. Set `RUN_MIGRATIONS_ON_STARTUP=false` only when
+an external process owns migrations; `npm run migrate` (built) or
+`npm run migrate:dev` (from `api/`) runs the same migration and seed
+step without starting the API.
 
 Migration `012` is safe to re-run on a database that already has the
 older intake/processed tables: it adds the outbox/report columns and
 fails loudly if a pre-existing table has a partial/different shape.
-Later runs against the same database volume do not need this step
-again. On an existing database, back it up first and apply only the
-pending migrations, in filename order. If a future release applies
-migrations automatically on startup, do not also run them by hand;
-follow that release's notes instead.
+On an existing database, back it up first; the runner applies only
+pending migrations, in filename order.
 
 ## Health check
 
@@ -56,11 +56,18 @@ docker compose logs --tail=100 app
 
 ## CI/CD
 
-GitHub Actions runs lint, the TypeScript build, tests with coverage,
-and a Docker image build on pushes and pull requests. Pushes to `main`
-also publish the API image to GHCR. The workflow does not deploy to a
-production host automatically; local deployment is the root Compose
-stack above.
+GitHub Actions runs lint, the TypeScript build, tests with coverage
+(uploaded as the `coverage-report` artifact), and a Docker image build
+on pushes and pull requests. Pushes to `main` also publish the API
+image to GHCR and run the `local-deploy` job on a self-hosted runner
+labelled `paylink-local`: it starts the root Compose stack and polls
+`GET /health` until the API answers. A team laptop can serve as that
+runner; without one, the local-deploy job waits for a runner and the
+stack can still be started by hand with the two commands above. The
+workflow does not deploy to a production host automatically. See
+[deployment-comparison.md](deployment-comparison.md) for the local
+deployment compared with two cloud options, and
+[demo-video-script.md](demo-video-script.md) for the 8-minute demo.
 
 ## Production notes
 

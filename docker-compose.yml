@@ -25,6 +25,11 @@ services:
       ELECTROCO_HMAC_SECRET: dev-only-electroco-secret
     ports:
       - "4001:4001"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4001/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   aquaco-mock:
     build: ./mocks
@@ -33,6 +38,11 @@ services:
       PORT: 4002
     ports:
       - "4002:4002"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4002/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   topupnet-mock:
     build: ./mocks
@@ -43,6 +53,11 @@ services:
       TOPUPNET_CALLBACK_SECRET: dev-only-topupnet-callback-secret
     ports:
       - "4003:4003"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4003/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   app:
     build: ./api
@@ -50,6 +65,11 @@ services:
       - "3000:3000"
     environment:
       PORT: 3000
+      RUN_MIGRATIONS_ON_STARTUP: "true"
+      # Development-only defaults so a fresh clone runs with two
+      # commands. Override JWT_SECRET outside local development.
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me}
+      JWT_EXPIRES_IN: 1d
       DATABASE_URL: postgresql://paylink:paylink@db:5432/paylink
       REDIS_HOST: redis
       REDIS_PORT: 6379
@@ -82,6 +102,12 @@ services:
         condition: service_started
       topupnet-mock:
         condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
 
   redis:
     image: redis:7-alpine

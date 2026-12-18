@@ -64,6 +64,10 @@ function eventBusDriver(fallback: 'redis' | 'memory'): 'redis' | 'memory' {
 export const env = {
   db: {
     url: required('DATABASE_URL'),
+    runMigrationsOnStartup: booleanFlag(
+      'RUN_MIGRATIONS_ON_STARTUP',
+      true,
+    ),
   },
   redis: {
     redisHost: optional('REDIS_HOST') ?? 'localhost',
