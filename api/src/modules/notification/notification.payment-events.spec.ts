@@ -202,4 +202,52 @@ describe('payment notification events (FR-22/FR-23)', () => {
     expect(notifyPaymentResult).toHaveBeenCalledTimes(1);
     expect(acked).toEqual([entries[0]!.id]);
   });
+
+  it('falls back to in-memory subscriber on Redis XADD failure and never throws even if fallback also fails (Hard Case 5)', async () => {
+    const brokenRedis: RedisStreamClient = {
+      async xadd() {
+        throw new Error('Redis stream down');
+      },
+      async xgroup() {
+        return 'OK';
+      },
+      async xreadgroup() {
+        return null;
+      },
+      async xack() {
+        return 0;
+      },
+      async xpending() {
+        return [];
+      },
+      async xautoclaim() {
+        return ['0-0', [], []];
+      },
+    };
+
+    const streamBus = new RedisStreamEventBus(brokenRedis, {
+      streamKey: 'paylink:events',
+      consumerGroup: 'paylink-notifications',
+      consumerName: 'api-test',
+      fallbackOnPublishError: true,
+    });
+    const bus = new PaymentEventBus(streamBus);
+    const notifyPaymentResult = jest
+      .fn<() => Promise<unknown>>()
+      .mockRejectedValueOnce(new Error('Downstream notification DB error'))
+      .mockResolvedValueOnce({});
+    bus.subscribe(createPaymentNotificationSubscriber({ notifyPaymentResult }));
+
+    await expect(
+      publishPaymentSettledFromPayment(
+        { ...payment, status: 'rejected', failure_reason: 'Blocked' },
+        bus,
+      ),
+    ).resolves.toBe(true);
+
+    await expect(
+      publishPaymentSettledFromPayment(payment, bus),
+    ).resolves.toBe(true);
+    expect(notifyPaymentResult).toHaveBeenCalledTimes(2);
+  });
 });

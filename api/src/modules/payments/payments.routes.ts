@@ -18,6 +18,10 @@ import {
   createDefaultBillerStatusQuery,
 } from '../biller_integration';
 import { VelocityService } from '../fraud/velocity.service';
+import {
+  paymentEvents,
+  publishPaymentSettledFromPayment,
+} from '../notification/notification.payment-events';
 import { PAYMENT_CONFIG } from './payments.config';
 
 // Wire the payments module: repositories -> service -> controller.
@@ -54,13 +58,15 @@ const paymentsService = new PaymentsService(
   createDefaultBillerStatusQuery(),
   PAYMENT_CONFIG,
   {
-    // FR-19 velocity + FR-25 audit, wired for real here.
+    // FR-19 velocity + FR-25 audit + FR-22 event publisher, wired for real here.
     velocity: new VelocityService(paymentsRepository, {
       maxPayments: PAYMENT_CONFIG.velocityMaxPayments,
       windowSeconds: PAYMENT_CONFIG.velocityWindowSeconds,
       blockMinutes: PAYMENT_CONFIG.velocityBlockMinutes,
     }),
     audit: new AuditService(new AuditRepository(database.getPool())),
+    publishPaymentSettled: (payment, options) =>
+      publishPaymentSettledFromPayment(payment, paymentEvents, options),
   },
 );
 const paymentsController = new PaymentsController(paymentsService);
