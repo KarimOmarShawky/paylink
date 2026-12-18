@@ -44,7 +44,17 @@ jobs:
         run: npm run build
 
       - name: Run tests with coverage
-        run: npm test -- --coverage
+        run: npm test -- --coverage --coverageReporters=text --coverageReporters=lcov --coverageReporters=json-summary
+
+      # Reports the brief's 70% domain-logic target without failing the
+      # pipeline yet: measured 2026-12-18 coverage is below it (about
+      # 38% lines overall, about 46% on service/state/compare files),
+      # so a hard gate today would only turn CI red. Add the failing
+      # threshold after domain tests close the gap.
+      - name: Coverage summary (70% target, not yet a gate)
+        if: always()
+        run: |
+          node -e "const fs=require('fs'); if(!fs.existsSync('./coverage/coverage-summary.json')){console.log('::warning::No coverage summary produced.');process.exit(0);} const s=require('./coverage/coverage-summary.json').total; console.log('Coverage lines: '+s.lines.pct+'% ('+s.lines.covered+'/'+s.lines.total+')'); if (s.lines.pct < 70) console.log('::warning::Coverage is below the 70% brief target; see docs/deployment.md.');"
 
       - name: Upload Coverage Report
         if: always()
@@ -52,7 +62,7 @@ jobs:
         with:
           name: coverage-report
           path: api/coverage/
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   docker:
     name: Docker Build and Publish
@@ -91,3 +101,33 @@ jobs:
             ${{ env.IMAGE_NAME }}/api:sha-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  local-deploy:
+    name: Local Deploy and Health Check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: docker
+    runs-on: [self-hosted, paylink-local]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Deploy full stack locally
+        run: docker compose up --build -d
+
+      - name: Health check
+        shell: bash
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://localhost:3000/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose ps
+          docker compose logs --tail=100 app
+          exit 1
+
+      - name: Show stack status
+        if: always()
+        run: docker compose ps
