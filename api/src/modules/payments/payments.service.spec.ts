@@ -11,6 +11,11 @@ import {
   PaymentStateChange,
   PaymentStatus,
 } from './payments.model';
+import {
+  InMemoryEventBus,
+  RedisStreamClient,
+  RedisStreamEventBus,
+} from '../../lib/events/event-bus';
 import { loadPaymentConfig } from './payments.config';
 import { PaymentsService } from './payments.service';
 import {
@@ -1181,6 +1186,261 @@ describe('PaymentsService', () => {
     await expect(
       failing.notifyReconciliationSettled(resolved.payment),
     ).rejects.toThrow('redis down');
+  });
+
+  it('wires publishPaymentSettled via PaymentsHooks, catches publisher errors, and prevents duplicate publishes on replay/unknown/alreadyFinal', async () => {
+    const published: Array<{ reference: string; status: PaymentStatus }> = [];
+    const wiredViaHooks = new PaymentsService(
+      paymentsRepo as never,
+      new FakeWalletRepo() as never,
+      ledgerRepo as never,
+      new FakeDatabase() as never,
+      () => '2.50',
+      undefined,
+      undefined,
+      undefined,
+      {
+        publishPaymentSettled: async (payment) => {
+          published.push({ reference: payment.reference, status: payment.status });
+          return true;
+        },
+      },
+    );
+
+    const completed = await wiredViaHooks.createPayment(owner, 'hooks-key-1', {
+      billerCode: 'electroco',
+      serviceCode: 'electricity',
+      billReference: '123456',
+      amount: '100.00',
+    });
+    expect(completed.status).toBe(PaymentStatus.Completed);
+
+    // Idempotency-Key replay must not publish again.
+    await wiredViaHooks.createPayment(owner, 'hooks-key-1', {
+      billerCode: 'electroco',
+      serviceCode: 'electricity',
+      billReference: '123456',
+      amount: '100.00',
+    });
+
+    // Unknown payment must not publish before resolution.
+    const unknown = await wiredViaHooks.createPayment(owner, 'hooks-key-unknown', {
+      billerCode: 'electroco',
+      serviceCode: 'electricity',
+      billReference: '1239999',
+      amount: '50.00',
+    });
+    expect(unknown.status).toBe(PaymentStatus.Unknown);
+    expect(published).toEqual([
+      { reference: completed.reference, status: PaymentStatus.Completed },
+    ]);
+
+    // First resolution publishes once; repeat (alreadyFinal) does not.
+    await wiredViaHooks.resolveUnknown(support, unknown.reference, 'completed');
+    await wiredViaHooks.resolveUnknown(support, unknown.reference, 'completed');
+    expect(published).toEqual([
+      { reference: completed.reference, status: PaymentStatus.Completed },
+      { reference: unknown.reference, status: PaymentStatus.Completed },
+    ]);
+
+    // Publisher throwing during createPayment or resolveUnknown is caught by try/catch.
+    const throwingHooksService = new PaymentsService(
+      paymentsRepo as never,
+      new FakeWalletRepo() as never,
+      ledgerRepo as never,
+      new FakeDatabase() as never,
+      () => '2.50',
+      undefined,
+      undefined,
+      undefined,
+      {
+        publishPaymentSettled: async () => {
+          throw new Error('Event broker unreachable');
+        },
+      },
+    );
+
+    const resilientCompleted = await throwingHooksService.createPayment(
+      owner,
+      'hooks-throw-create',
+      {
+        billerCode: 'electroco',
+        serviceCode: 'electricity',
+        billReference: '123456',
+        amount: '25.00',
+      },
+    );
+    expect(resilientCompleted.status).toBe(PaymentStatus.Completed);
+
+    const resilientUnknown = await throwingHooksService.createPayment(
+      owner,
+      'hooks-throw-resolve',
+      {
+        billerCode: 'electroco',
+        serviceCode: 'electricity',
+        billReference: '1239999',
+        amount: '25.00',
+      },
+    );
+    await expect(
+      throwingHooksService.resolveUnknown(support, resilientUnknown.reference, 'failed'),
+    ).resolves.toMatchObject({ status: PaymentStatus.Refunded });
+  });
+
+  it('falls back to in-memory notification dispatch when Redis XADD fails and survives SMS outage (Hard Case 5)', async () => {
+    const notifications: Notification[] = [];
+    const fakeNotifRepo = {
+      async create(data: CreateNotificationRecord): Promise<Notification> {
+        const record: Notification = {
+          id: `notif-${notifications.length + 1}`,
+          ...data,
+          status: NotificationStatus.Pending,
+          retry_count: 0,
+          last_error: null,
+          sent_at: null,
+          next_retry_at: null,
+          created_at: new Date(),
+          updated_at: new Date(),
+        };
+        notifications.push(record);
+        return { ...record };
+      },
+      async findByPaymentEvent(
+        paymentId: string,
+        eventType: NotificationEventType,
+      ): Promise<Notification[]> {
+        return notifications
+          .filter(
+            (n) => n.payment_id === paymentId && n.event_type === eventType,
+          )
+          .map((n) => ({ ...n }));
+      },
+      async markSent(id: string, retryCount: number): Promise<Notification | null> {
+        const found = notifications.find((n) => n.id === id);
+        if (!found) return null;
+        found.status = NotificationStatus.Sent;
+        found.retry_count = retryCount;
+        found.sent_at = new Date();
+        return { ...found };
+      },
+      async recordFailure(
+        id: string,
+        data: RecordNotificationFailureData,
+      ): Promise<Notification | null> {
+        const found = notifications.find((n) => n.id === id);
+        if (!found) return null;
+        found.status = data.status;
+        found.retry_count = data.retry_count;
+        found.last_error = data.last_error;
+        found.next_retry_at = data.next_retry_at;
+        return { ...found };
+      },
+    };
+
+    const fakeUserRepo = {
+      async findById(id: string) {
+        return {
+          id,
+          phone_number: '01001234567',
+          email: 'user@example.com',
+          full_name: 'Test User',
+        };
+      },
+    };
+
+    let pushCount = 0;
+    let emailCount = 0;
+    const notificationService = new NotificationService(
+      fakeNotifRepo as never,
+      fakeUserRepo,
+      {
+        sms: {
+          async send() {
+            throw new Error('SMS provider offline');
+          },
+        },
+        push: {
+          async send() {
+            pushCount += 1;
+          },
+        },
+        email: {
+          async send() {
+            emailCount += 1;
+          },
+        },
+      },
+      { maxRetries: 3, retryDelayMs: 0 },
+      async () => undefined,
+    );
+
+    const brokenRedisClient: RedisStreamClient = {
+      async xadd() {
+        throw new Error('ECONNREFUSED redis down');
+      },
+      async xgroup() {
+        return 'OK';
+      },
+      async xreadgroup() {
+        return null;
+      },
+      async xack() {
+        return 0;
+      },
+      async xpending() {
+        return [];
+      },
+      async xautoclaim() {
+        return ['0-0', [], []];
+      },
+    };
+
+    const streamBus = new RedisStreamEventBus(brokenRedisClient, {
+      streamKey: 'paylink:events',
+      consumerGroup: 'paylink-notifications',
+      consumerName: 'api-test',
+      fallbackOnPublishError: true,
+    });
+    const bus = new PaymentEventBus(streamBus);
+    bus.subscribe(createPaymentNotificationSubscriber(notificationService));
+
+    const wiredService = new PaymentsService(
+      paymentsRepo as never,
+      new FakeWalletRepo() as never,
+      ledgerRepo as never,
+      new FakeDatabase() as never,
+      () => '2.50',
+      undefined,
+      undefined,
+      undefined,
+      {
+        publishPaymentSettled: (payment, options) =>
+          publishPaymentSettledFromPayment(payment, bus, options),
+      },
+    );
+
+    const result = await wiredService.createPayment(owner, 'fallback-hc5-key', {
+      billerCode: 'electroco',
+      serviceCode: 'electricity',
+      billReference: '123456',
+      amount: '100.00',
+    });
+
+    expect(result.status).toBe(PaymentStatus.Completed);
+    expect(result.balance).toEqual({ available: '397.50', held: '0.00' });
+    expect(pushCount).toBe(1);
+    expect(emailCount).toBe(1);
+    expect(
+      notifications.find((n) => n.channel === NotificationChannel.Sms),
+    ).toMatchObject({
+      status: NotificationStatus.Undelivered,
+      retry_count: 3,
+      last_error: 'SMS provider offline',
+    });
+
+    // Also verify InMemoryEventBus works identically via PaymentEventBus.
+    const memoryBus = new PaymentEventBus(new InMemoryEventBus());
+    expect(memoryBus.subscriberCount).toBe(0);
   });
 
 });

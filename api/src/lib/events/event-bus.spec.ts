@@ -1,5 +1,6 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import {
+  createConfiguredEventBus,
   InMemoryEventBus,
   RedisStreamClient,
   RedisStreamEventBus,
@@ -379,6 +380,11 @@ describe('EventBus (InMemory & Redis Streams)', () => {
     await expect(bus.ensureConsumerGroup()).rejects.toThrow(
       'Timed out creating Redis consumer group',
     );
+  });
+
+  it('selects InMemoryEventBus in test mode via createConfiguredEventBus', () => {
+    const configured = createConfiguredEventBus();
+    expect(configured).toBeInstanceOf(InMemoryEventBus);
   });
 
 });
