@@ -1,4 +1,3 @@
-
 name: CI/CD
 
 on:
@@ -126,14 +125,16 @@ jobs:
         run: docker compose up --build -d
 
       - name: Health check
-        shell: bash
+        shell: powershell
         run: |
-          for attempt in $(seq 1 30); do
-            if curl -fsS http://localhost:3000/health; then
+          for ($attempt = 1; $attempt -le 30; $attempt++) {
+            try {
+              Invoke-RestMethod http://localhost:3000/health
               exit 0
-            fi
-            sleep 2
-          done
+            } catch {
+              Start-Sleep -Seconds 2
+            }
+          }
           docker compose ps
           docker compose logs --tail=100 app
           exit 1
