@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { adminRoutes } from './modules/admin/admin.routes';
 import { auditRoutes } from './modules/audit/audit.routes';
 import { billerRoutes } from './modules/biller/biller.routes';
 import { feeRoutes } from './modules/fee/fee.routes';
@@ -22,4 +23,5 @@ router.use('/billers', billerRoutes);
 router.use('/refunds', refundRoutes);
 router.use('/audit-logs', auditRoutes);
 router.use('/reconciliation', reconciliationRoutes);
+router.use('/admin', adminRoutes);
 
