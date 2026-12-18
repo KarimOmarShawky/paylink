@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PayLink Demo</title>
+  <style>
+    :root { color-scheme: light; font-family: Arial, sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f4f6f8; color: #17202a; }
+    main { max-width: 1080px; margin: 0 auto; padding: 28px 18px 48px; }
+    header { display: flex; justify-content: space-between; gap: 16px; align-items: center; margin-bottom: 20px; }
+    h1 { margin: 0; font-size: 34px; }
+    h2 { margin-top: 0; font-size: 20px; }
+    .subtitle { color: #52616d; margin: 6px 0 0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    section { background: white; border: 1px solid #d9e0e6; border-radius: 14px; padding: 18px; box-shadow: 0 2px 10px rgba(0,0,0,.04); }
+    label { display: block; font-weight: 700; margin: 12px 0 5px; }
+    input, select { width: 100%; padding: 11px; border: 1px solid #b8c4ce; border-radius: 8px; font-size: 16px; }
+    button { border: 0; border-radius: 8px; padding: 11px 16px; margin-top: 14px; background: #1769aa; color: white; font-weight: 700; cursor: pointer; }
+    button.secondary { background: #e8eef3; color: #17202a; }
+    button:disabled { opacity: .55; cursor: wait; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; }
+    .balance { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+    .metric { background: #eef6fb; border-radius: 10px; padding: 14px; }
+    .metric strong { display: block; font-size: 24px; margin-top: 4px; }
+    #message { display: none; padding: 13px 15px; border-radius: 10px; margin-bottom: 16px; white-space: pre-wrap; }
+    #message.ok { display: block; background: #e5f5e9; border: 1px solid #8bc79a; }
+    #message.error { display: block; background: #fdecec; border: 1px solid #e5a0a0; }
+    #message.loading { display: block; background: #fff4d6; border: 1px solid #e2c66d; }
+    pre { background: #17202a; color: #eef6fb; padding: 14px; border-radius: 10px; overflow: auto; min-height: 90px; white-space: pre-wrap; }
+    .hint { color: #52616d; font-size: 14px; line-height: 1.45; }
+    .status { font-weight: 700; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>PayLink Demo</h1>
+      <p class="subtitle">Simple frontend for testing and recording the demo video.</p>
+    </div>
+    <div class="status" id="sessionStatus">Not logged in</div>
+  </header>
+
+  <div id="message" role="status" aria-live="polite"></div>
+
+  <div class="grid">
+    <section>
+      <h2>1. Register</h2>
+      <form id="registerForm">
+        <label for="fullName">Full name</label>
+        <input id="fullName" required value="Demo Customer">
+        <label for="nationalId">National ID</label>
+        <input id="nationalId" required inputmode="numeric" placeholder="14 digits">
+        <label for="phoneNumber">Phone number</label>
+        <input id="phoneNumber" required value="+201000000002">
+        <label for="registerEmail">Email</label>
+        <input id="registerEmail" type="email" required placeholder="demo@example.com">
+        <label for="registerPassword">Password</label>
+        <input id="registerPassword" type="password" required minlength="8" value="Demo123456!">
+        <button type="submit">Register</button>
+      </form>
+      <p class="hint">Use a new email and national ID for every clean rehearsal.</p>
+    </section>
+
+    <section>
+      <h2>2. Login</h2>
+      <form id="loginForm">
+        <label for="loginEmail">Email</label>
+        <input id="loginEmail" type="email" required placeholder="demo@example.com">
+        <label for="loginPassword">Password</label>
+        <input id="loginPassword" type="password" required>
+        <button type="submit">Login</button>
+        <button class="secondary" type="button" id="adminLogin">Use local demo admin</button>
+        <button class="secondary" type="button" id="logout">Logout</button>
+      </form>
+      <p class="hint">The token is kept in memory only and is never shown on screen.</p>
+      <div class="balance">
+        <div class="metric">Available<strong id="available">—</strong></div>
+        <div class="metric">Held<strong id="held">—</strong></div>
+      </div>
+      <button class="secondary" type="button" id="refreshBalance">Refresh balance</button>
+    </section>
+
+    <section>
+      <h2>3. Top up wallet</h2>
+      <form id="topupForm">
+        <label for="topupAmount">Amount (EGP)</label>
+        <input id="topupAmount" required inputmode="decimal" value="500.00">
+        <label for="topupMethod">Method</label>
+        <select id="topupMethod">
+          <option value="card">Card</option>
+          <option value="agent_cash">Agent cash</option>
+        </select>
+        <button type="submit">Top up</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>4. Pay ElectroCo bill</h2>
+      <form id="paymentForm">
+        <label for="billReference">Bill reference</label>
+        <input id="billReference" required value="123456789">
+        <label for="paymentAmount">Amount (EGP)</label>
+        <input id="paymentAmount" required inputmode="decimal" value="200.00">
+        <button type="submit">Pay bill</button>
+      </form>
+      <p class="hint">For the failed-payment scene, use a reference ending in <strong>0000</strong>, for example 123450000.</p>
+    </section>
+
+    <section>
+      <h2>Admin limits</h2>
+      <p class="hint">Login as admin, then load the current transaction limits.</p>
+      <button type="button" id="loadLimits">Load limits</button>
+      <pre id="limitsOutput">Limits will appear here.</pre>
+    </section>
+
+    <section>
+      <h2>Last result</h2>
+      <pre id="resultOutput">No operation yet.</pre>
+    </section>
+  </div>
+</main>
+
+<script>
+  const state = { token: null, user: null };
+  const message = document.querySelector('#message');
+  const resultOutput = document.querySelector('#resultOutput');
+  const sessionStatus = document.querySelector('#sessionStatus');
+
+  function showMessage(text, type = 'ok') {
+    message.textContent = text;
+    message.className = type;
+  }
+
+  function setLoading(button, loading, label) {
+    if (!button) return;
+    button.disabled = loading;
+    if (loading) {
+      button.dataset.label = button.textContent;
+      button.textContent = label || 'Working...';
+    } else if (button.dataset.label) {
+      button.textContent = button.dataset.label;
+      delete button.dataset.label;
+    }
+  }
+
+  function newIdempotencyKey() {
+    return crypto.randomUUID ? crypto.randomUUID() : `demo-${Date.now()}-${Math.random()}`;
+  }
+
+  async function api(path, options = {}) {
+    const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+    if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    let response;
+    try {
+      response = await fetch(path, { ...options, headers });
+    } catch {
+      throw new Error('Cannot reach the PayLink API. Check that Docker Compose is running.');
+    }
+    const text = await response.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = { message: text }; }
+    if (!response.ok) {
+      const detail = data?.message || data?.error || `Request failed (${response.status})`;
+      throw new Error(Array.isArray(detail) ? detail.join(', ') : detail);
+    }
+    return data;
+  }
+
+  function showResult(data) {
+    resultOutput.textContent = JSON.stringify(data, null, 2);
+  }
+
+  function updateBalance(balance) {
+    if (!balance) return;
+    document.querySelector('#available').textContent = `${balance.available} EGP`;
+    document.querySelector('#held').textContent = `${balance.held} EGP`;
+  }
+
+  async function refreshBalance() {
+    if (!state.user) throw new Error('Login first.');
+    const data = await api(`/wallets/${state.user.id}/balance`);
+    updateBalance(data.balance);
+    return data;
+  }
+
+  async function run(button, label, action) {
+    setLoading(button, true, label);
+    showMessage(label, 'loading');
+    try {
+      const result = await action();
+      showMessage('Done successfully.', 'ok');
+      return result;
+    } catch (error) {
+      showMessage(error.message || 'Something went wrong.', 'error');
+      throw error;
+    } finally {
+      setLoading(button, false);
+    }
+  }
+
+  document.querySelector('#registerForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = event.submitter;
+    const email = document.querySelector('#registerEmail').value.trim();
+    const password = document.querySelector('#registerPassword').value;
+    try {
+      const data = await run(button, 'Registering...', () => api('/users/register', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': newIdempotencyKey() },
+        body: JSON.stringify({
+          fullName: document.querySelector('#fullName').value.trim(),
+          nationalId: document.querySelector('#nationalId').value.trim(),
+          phoneNumber: document.querySelector('#phoneNumber').value.trim(),
+          email,
+          password,
+          role: 'customer'
+        })
+      }));
+      document.querySelector('#loginEmail').value = email;
+      document.querySelector('#loginPassword').value = password;
+      showResult({ registered: true, email: data.email || email, role: data.role || 'customer' });
+      showMessage('Registered. Now press Login.', 'ok');
+    } catch {}
+  });
+
+  async function login(email, password, button) {
+    const data = await run(button, 'Logging in...', () => api('/users/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password })
+    }));
+    state.token = data.accessToken || data.token;
+    state.user = data.user;
+    if (!state.token || !state.user?.id) throw new Error('Login response did not include a token and user.');
+    sessionStatus.textContent = `${state.user.fullName || state.user.email} (${state.user.role})`;
+    showResult({ loggedIn: true, email: state.user.email, role: state.user.role });
+    await refreshBalance();
+  }
+
+  document.querySelector('#loginForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      await login(
+        document.querySelector('#loginEmail').value.trim(),
+        document.querySelector('#loginPassword').value,
+        event.submitter
+      );
+    } catch {}
+  });
+
+  document.querySelector('#adminLogin').addEventListener('click', async (event) => {
+    document.querySelector('#loginEmail').value = 'admin@paylink.local';
+    document.querySelector('#loginPassword').value = 'Admin123456!';
+    try { await login('admin@paylink.local', 'Admin123456!', event.currentTarget); } catch {}
+  });
+
+  document.querySelector('#logout').addEventListener('click', () => {
+    state.token = null;
+    state.user = null;
+    sessionStatus.textContent = 'Not logged in';
+    document.querySelector('#available').textContent = '—';
+    document.querySelector('#held').textContent = '—';
+    showMessage('Logged out.', 'ok');
+  });
+
+  document.querySelector('#refreshBalance').addEventListener('click', async (event) => {
+    try {
+      const data = await run(event.currentTarget, 'Loading balance...', refreshBalance);
+      showResult({ balance: data.balance });
+    } catch {}
+  });
+
+  document.querySelector('#topupForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      const data = await run(event.submitter, 'Topping up...', async () => {
+        if (!state.user) throw new Error('Login first.');
+        return api(`/wallets/${state.user.id}/topup`, {
+          method: 'POST',
+          headers: { 'Idempotency-Key': newIdempotencyKey() },
+          body: JSON.stringify({
+            amount: document.querySelector('#topupAmount').value.trim(),
+            method: document.querySelector('#topupMethod').value
+          })
+        });
+      });
+      updateBalance(data.balance);
+      showResult({ topup: data.amount, method: data.method, balance: data.balance });
+    } catch {}
+  });
+
+  document.querySelector('#paymentForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      const data = await run(event.submitter, 'Paying bill...', async () => {
+        if (!state.user) throw new Error('Login first.');
+        return api('/payments', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': newIdempotencyKey() },
+          body: JSON.stringify({
+            billerCode: 'electroco',
+            serviceCode: 'electricity',
+            billReference: document.querySelector('#billReference').value.trim(),
+            amount: document.querySelector('#paymentAmount').value.trim()
+          })
+        });
+      });
+      if (data.balance) updateBalance(data.balance);
+      else await refreshBalance();
+      showResult({
+        reference: data.reference,
+        status: data.status,
+        amount: data.amount,
+        feeAmount: data.feeAmount,
+        totalAmount: data.totalAmount,
+        failureReason: data.failureReason || null,
+        balance: data.balance || null
+      });
+      showMessage(`Payment status: ${data.status}`, data.status === 'rejected' ? 'error' : 'ok');
+    } catch {}
+  });
+
+  document.querySelector('#loadLimits').addEventListener('click', async (event) => {
+    try {
+      const data = await run(event.currentTarget, 'Loading limits...', async () => {
+        if (!state.user) throw new Error('Login as admin first.');
+        return api('/limits');
+      });
+      document.querySelector('#limitsOutput').textContent = JSON.stringify(data, null, 2);
+    } catch {}
+  });
+</script>
+</body>
+</html>

@@ -22,6 +22,7 @@ COPY --from=build /app/dist ./dist
 # TypeScript does not copy .sql files, so copy migrations and seed
 # explicitly; future numbered migrations are included automatically.
 COPY src/lib/migrations/*.sql ./dist/lib/migrations/
+COPY demo ./demo
 
 # Run as the built-in non-root user.
 USER node
