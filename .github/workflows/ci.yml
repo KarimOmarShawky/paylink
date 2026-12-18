@@ -44,7 +44,27 @@ jobs:
         run: npm run build
 
       - name: Run tests with coverage
-        run: npm test -- --coverage
+        run: npm test -- --coverage --coverageReporters=text --coverageReporters=lcov --coverageReporters=json-summary
+
+      # Brief target: 70% line coverage on domain logic
+      # (*.service.ts, payments.state.ts, reconciliation.compare.ts).
+      # Measured 2026-12-18: 53.33% overall, 83.79% domain, 282 tests.
+      # Warning only, not a hard gate yet.
+      - name: Coverage summary (70% domain target, not yet a gate)
+        if: always()
+        run: |
+          node <<'NODE'
+          const fs=require('fs');
+          if(!fs.existsSync('./coverage/coverage-summary.json')){console.log('::warning::No coverage summary produced.');process.exit(0);}
+          const s=JSON.parse(fs.readFileSync('./coverage/coverage-summary.json','utf8'));
+          const isDomain=k=>/\.service\.ts$/.test(k)||/payments\.state\.ts$/.test(k)||/reconciliation\.compare\.ts$/.test(k);
+          let dc=0,dt=0;
+          for(const [k,v] of Object.entries(s)){if(k==='total'||!isDomain(k))continue;dc+=v.lines.covered;dt+=v.lines.total;}
+          const dp=dt?(100*dc/dt):0;
+          console.log('Coverage lines overall: '+s.total.lines.pct+'% ('+s.total.lines.covered+'/'+s.total.lines.total+')');
+          console.log('Coverage lines domain logic: '+dp.toFixed(2)+'% ('+dc+'/'+dt+')');
+          if(dp<70)console.log('::warning::Domain coverage is below the 70% brief target; see docs/deployment.md.');
+          NODE
 
       - name: Upload Coverage Report
         if: always()
@@ -52,7 +72,7 @@ jobs:
         with:
           name: coverage-report
           path: api/coverage/
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   docker:
     name: Docker Build and Publish
@@ -91,3 +111,33 @@ jobs:
             ${{ env.IMAGE_NAME }}/api:sha-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  local-deploy:
+    name: Local Deploy and Health Check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: docker
+    runs-on: [self-hosted, paylink-local]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Deploy full stack locally
+        run: docker compose up --build -d
+
+      - name: Health check
+        shell: bash
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://localhost:3000/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose ps
+          docker compose logs --tail=100 app
+          exit 1
+
+      - name: Show stack status
+        if: always()
+        run: docker compose ps

@@ -25,26 +25,47 @@ so a biller outage does not stop the API or payments to other billers.
 
 ## Database migrations
 
-On the current `main`, migrations are **not** applied automatically.
-On a fresh database, apply the SQL files in `api/src/lib/migrations/`
-once, in filename order (`001` through `012`, including
-`011_notification_dedupe_index.sql` and
-`012_reconciliation_processed_events.sql`), from the repository root:
-
-```bash
-for f in api/src/lib/migrations/*.sql; do
-  docker compose exec -T db psql -U paylink -d paylink < "$f"
-done
-```
+Migrations are applied automatically on startup. Before the API
+opens its port, it applies any pending SQL files in
+`api/src/lib/migrations/` in numeric filename order (`001` through
+`012`, including `011_notification_dedupe_index.sql` and
+`012_reconciliation_processed_events.sql`), then checks the
+idempotent seed. Applied migrations are recorded with checksums in
+`schema_migrations`; an existing manually migrated database is
+baselined instead of being recreated, a partially present known
+migration stops startup with a clear error, and future numbered
+migrations are discovered automatically. Do not also run the
+migrations by hand. Set `RUN_MIGRATIONS_ON_STARTUP=false` only when
+an external process owns migrations; `npm run migrate` (built) or
+`npm run migrate:dev` (from `api/`) runs the same migration and seed
+step without starting the API.
 
 Migration `012` is safe to re-run on a database that already has the
 older intake/processed tables: it adds the outbox/report columns and
 fails loudly if a pre-existing table has a partial/different shape.
-Later runs against the same database volume do not need this step
-again. On an existing database, back it up first and apply only the
-pending migrations, in filename order. If a future release applies
-migrations automatically on startup, do not also run them by hand;
-follow that release's notes instead.
+On an existing database, back it up first; the runner applies only
+pending migrations, in filename order.
+
+## First admin account
+
+There is no public endpoint that creates an admin. On startup, after
+migrations and seed and before the API opens its port, the API checks
+`ADMIN_EMAIL` and `ADMIN_PASSWORD`. If both are set and no account uses
+that email, national ID, or phone number, it creates one verified
+`admin` user with an empty wallet and stores only a bcrypt password
+hash. If the account already exists, startup leaves its role and
+password unchanged. If either value is missing, or the password is
+shorter than 12 characters or a common weak password, bootstrap is
+skipped with a warning and no password is logged.
+
+The root and `api/` Compose files provide a local demo admin,
+`admin@paylink.local` / `Admin123456!`, so a fresh clone can log in as
+admin for refund approval and reconciliation. Those defaults are for
+local development only. Outside local development, override them with
+a strong unique password or set `ADMIN_EMAIL=` and `ADMIN_PASSWORD=`
+to disable bootstrap. `npm run create-admin` (built) or
+`npm run create-admin:dev` (from `api/`) runs migrations and the same
+idempotent bootstrap without starting the API.
 
 ## Health check
 
@@ -56,11 +77,54 @@ docker compose logs --tail=100 app
 
 ## CI/CD
 
-GitHub Actions runs lint, the TypeScript build, tests with coverage,
-and a Docker image build on pushes and pull requests. Pushes to `main`
-also publish the API image to GHCR. The workflow does not deploy to a
-production host automatically; local deployment is the root Compose
-stack above.
+GitHub Actions runs lint, the TypeScript build, tests with coverage
+(uploaded as the `coverage-report` artifact), and a Docker image build
+on pushes and pull requests. Pushes to `main` also publish the API
+image to GHCR.
+
+### Local deploy job
+
+The brief asks that a push to `main` also deploys the full stack
+locally (self-hosted runner or Compose on a team laptop) and runs a
+health check. That `local-deploy` job is in
+`.github/workflows/ci.yml`: it runs only on pushes to `main`, after
+the Docker job, on a runner labelled `paylink-local`; it starts the
+root Compose stack (`docker compose up --build -d`) and polls
+`GET /health` until the API answers.
+
+Two conditions before it can run green:
+
+1. **Register the self-hosted runner.** On GitHub: repository
+   **Settings -> Actions -> Runners -> New self-hosted runner**, pick
+   the laptop's operating system, and follow the commands GitHub shows
+   on that page on the laptop itself, adding the label `paylink-local`
+   when the configuration step asks for labels. The registration token
+   GitHub shows is entered only on that laptop / that GitHub page:
+   never paste it into chat, a commit, or this repository. The laptop
+   needs Docker Desktop running and must stay on and connected while
+   the job runs; if no runner is registered or online, the
+   `local-deploy` job waits in the queue and nothing is deployed.
+2. **Bash on the runner.** The health-check step runs with
+   `shell: bash`, so a Windows runner needs Git Bash available to the
+   runner service.
+
+Until a push to `main` has run `local-deploy` green, the report and
+demo video should say the job is in the pipeline but not yet proven
+on the runner, and show the manual Compose start. The workflow never
+deploys to a production host automatically.
+
+Coverage note: the pipeline reports coverage and uploads the artifact.
+The brief's 70% line-coverage target is on domain logic
+(`*.service.ts`, `payments.state.ts`, `reconciliation.compare.ts`).
+Measured locally on 2026-12-18 on this branch: 282 tests passing,
+53.33% lines overall and 83.79% on domain files, so the domain
+target is met. The coverage summary step prints the domain percentage
+and warns if it drops below 70%; it is a warning, not yet a hard
+gate.
+
+See [deployment-comparison.md](deployment-comparison.md) for the local
+deployment compared with two cloud options, and
+[demo-video-script.md](demo-video-script.md) for the 8-minute demo.
 
 ## Production notes
 

@@ -72,3 +72,43 @@ describe('Payment State Pattern', () => {
     }
   });
 });
+
+// Additional cases merged from the coverage pass; existing tests above are unchanged.
+describe('payment state machine additional coverage', () => {
+const ALL = Object.values(PaymentStatus);
+
+// The brief 2.5 lifecycle, with the one documented FR-27 exception
+// Completed -> Refunded for a support-approved refund.
+const ALLOWED: Record<PaymentStatus, PaymentStatus[]> = {
+  [PaymentStatus.Initiated]: [PaymentStatus.FundsHeld, PaymentStatus.Rejected],
+  [PaymentStatus.FundsHeld]: [PaymentStatus.SentToBiller, PaymentStatus.Unknown],
+  [PaymentStatus.SentToBiller]: [
+    PaymentStatus.Completed,
+    PaymentStatus.Failed,
+    PaymentStatus.Unknown,
+  ],
+  [PaymentStatus.Unknown]: [PaymentStatus.Completed, PaymentStatus.Failed],
+  [PaymentStatus.Failed]: [PaymentStatus.Refunded],
+  [PaymentStatus.Completed]: [PaymentStatus.Refunded],
+  [PaymentStatus.Refunded]: [],
+  [PaymentStatus.Rejected]: [],
+};
+
+  for (const from of ALL) {
+    for (const to of ALL) {
+      if (ALLOWED[from].includes(to)) {
+        it(`allows ${from} -> ${to}`, () => {
+          const ctx = new PaymentContext(from);
+          ctx.request(to);
+          expect(ctx.status).toBe(to);
+        });
+      } else {
+        it(`forbids ${from} -> ${to}`, () => {
+          const ctx = new PaymentContext(from);
+          expect(() => ctx.request(to)).toThrow(InvalidPaymentTransitionError);
+          expect(ctx.status).toBe(from);
+        });
+      }
+    }
+  }
+});

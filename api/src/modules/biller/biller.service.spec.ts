@@ -1,4 +1,6 @@
-import { describe, it, expect, beforeEach } from '@jest/globals';
+import { describe, it, expect, beforeEach, jest } from '@jest/globals';
+import { BillInquiryService } from './bill-inquiry.service';
+import { BillerIntegrationError, BillerTimeoutError } from '../biller_integration';
 import { BillerService } from './biller.service';
 import {
   Biller,
@@ -239,5 +241,219 @@ describe('BillerService catalog', () => {
     expect(catalog).toHaveLength(1);
     expect(catalog[0].services).toHaveLength(1);
     expect(catalog[0].services[0].input_fields).toHaveLength(1);
+  });
+});
+
+// Additional cases merged from the coverage pass; existing tests above are unchanged.
+describe('BillerService and BillInquiryService additional coverage', () => {
+const actor = { id: 'admin-1', role: 'admin' };
+const biller = {
+  id: 'biller-1', code: 'ELECTROCO', name: 'ElectroCo',
+  protocol: BillerProtocol.RestJson, status: BillerStatus.Active,
+  timeout_seconds: 10, created_at: new Date(),
+};
+const serviceRow = {
+  id: 'service-1', biller_id: 'biller-1', service_type: 'electricity',
+  name: 'Electricity Bill', min_amount: '1.00', max_amount: '10000.00', is_active: true,
+};
+const fieldRow = {
+  id: 'field-1', service_id: 'service-1', field_name: 'meter_number',
+  label: 'Meter number', validation_regex: '^\\d{6}$', is_required: true,
+};
+
+function make() {
+  const repo = {
+    findByCode: jest.fn(), createBiller: jest.fn(), findAll: jest.fn(),
+    findById: jest.fn(), updateBiller: jest.fn(), createService: jest.fn(),
+    findServicesByBillerId: jest.fn(), findServiceById: jest.fn(),
+    updateService: jest.fn(), createInputField: jest.fn(),
+    findInputFieldsByServiceId: jest.fn(), findInputFieldById: jest.fn(),
+    updateInputField: jest.fn(), findActiveBillers: jest.fn(),
+    findActiveServicesByBillerIds: jest.fn(), findInputFieldsByServiceIds: jest.fn(),
+    findActiveServiceByType: jest.fn(),
+  };
+  const client = {};
+  const database = {
+    transaction: jest.fn(async (fn: (c: unknown) => Promise<unknown>) => fn(client)),
+  };
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
+  return {
+    service: new BillerService(repo as never, database as never, audit as never),
+    repo, audit,
+  };
+}
+
+
+  function makeInquiry() {
+    const { repo } = make();
+    repo.findByCode.mockResolvedValue(biller);
+    repo.findActiveServiceByType.mockResolvedValue(serviceRow);
+    repo.findInputFieldsByServiceId.mockResolvedValue([fieldRow]);
+    const adapter = {
+      inquire: jest.fn().mockResolvedValue({
+        billReference: 'BILL-1', amountEgp: '100.00', rawStatus: 'due', dueDate: '2026-12-25',
+      }),
+    };
+    const factory = { getAdapter: jest.fn().mockReturnValue(adapter) };
+    const quoteFee = jest.fn().mockResolvedValue({ feeAmount: '2.50' });
+    return {
+      service: new BillInquiryService(repo as never, factory as never, quoteFee),
+      repo, adapter, quoteFee,
+    };
+  }
+
+  const data = {
+    billerCode: 'ELECTROCO', serviceType: 'Electricity', accountReference: '123456',
+  } as never;
+
+
+  it('creates a biller and audits; duplicate code is 409 before and during insert', async () => {
+    const { service, repo, audit } = make();
+    repo.findByCode.mockResolvedValue(null);
+    repo.createBiller.mockResolvedValue(biller);
+    await expect(service.createBiller(actor, { code: 'ELECTROCO' } as never)).resolves.toEqual(biller);
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.anything(), expect.objectContaining({ action: 'biller.created' }),
+    );
+
+    repo.findByCode.mockResolvedValue(biller);
+    await expect(service.createBiller(actor, { code: 'ELECTROCO' } as never))
+      .rejects.toMatchObject({ statusCode: 409 });
+
+    repo.findByCode.mockResolvedValue(null);
+    repo.createBiller.mockRejectedValue(Object.assign(new Error('dup'), { code: '23505' }));
+    await expect(service.createBiller(actor, { code: 'ELECTROCO' } as never))
+      .rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it('getAll/getById/update biller with 404 and 409 paths', async () => {
+    const { service, repo } = make();
+    repo.findAll.mockResolvedValue([biller]);
+    await expect(service.getAllBillers()).resolves.toEqual([biller]);
+    repo.findById.mockResolvedValue(biller);
+    await expect(service.getBillerById('biller-1')).resolves.toEqual(biller);
+    repo.updateBiller.mockResolvedValue({ ...biller, name: 'ElectroCo v2' });
+    await expect(service.updateBiller(actor, 'biller-1', { name: 'ElectroCo v2' } as never))
+      .resolves.toMatchObject({ name: 'ElectroCo v2' });
+    repo.updateBiller.mockResolvedValue(null);
+    await expect(service.updateBiller(actor, 'biller-1', {} as never))
+      .rejects.toMatchObject({ statusCode: 409 });
+    repo.findById.mockResolvedValue(null);
+    await expect(service.getBillerById('nope')).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('creates and lists services; update validates min <= max in piasters', async () => {
+    const { service, repo } = make();
+    repo.findById.mockResolvedValue(biller);
+    repo.createService.mockResolvedValue(serviceRow);
+    await expect(service.createService(actor, { biller_id: 'biller-1' } as never))
+      .resolves.toEqual(serviceRow);
+    repo.findServicesByBillerId.mockResolvedValue([serviceRow]);
+    await expect(service.getServicesByBillerId('biller-1')).resolves.toEqual([serviceRow]);
+
+    repo.findServiceById.mockResolvedValue(serviceRow);
+    await expect(service.updateService(actor, 'service-1', { min_amount: '20000.00' } as never))
+      .rejects.toMatchObject({ statusCode: 422 });
+    repo.updateService.mockResolvedValue({ ...serviceRow, max_amount: '20000.00' });
+    await expect(service.updateService(actor, 'service-1', { max_amount: '20000.00' } as never))
+      .resolves.toMatchObject({ max_amount: '20000.00' });
+    repo.findServiceById.mockResolvedValue(null);
+    await expect(service.updateService(actor, 'nope', {} as never))
+      .rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('input fields: defaults applied, 404 paths, update', async () => {
+    const { service, repo } = make();
+    repo.findServiceById.mockResolvedValue(serviceRow);
+    repo.createInputField.mockImplementation(async (data: Record<string, unknown>) => ({
+      ...fieldRow, ...data,
+    }));
+    const created = await service.createInputField(actor, {
+      service_id: 'service-1', field_name: 'meter_number', label: 'Meter number',
+    } as never);
+    expect(created.is_required).toBe(true);
+    expect(created.validation_regex).toBeNull();
+
+    repo.findInputFieldsByServiceId.mockResolvedValue([fieldRow]);
+    await expect(service.getInputFieldsByServiceId('service-1')).resolves.toEqual([fieldRow]);
+
+    repo.findInputFieldById.mockResolvedValue(fieldRow);
+    repo.updateInputField.mockResolvedValue({ ...fieldRow, label: 'Meter' });
+    await expect(service.updateInputField(actor, 'field-1', { label: 'Meter' } as never))
+      .resolves.toMatchObject({ label: 'Meter' });
+
+    repo.findServiceById.mockResolvedValue(null);
+    await expect(service.createInputField(actor, { service_id: 'nope' } as never))
+      .rejects.toMatchObject({ statusCode: 404 });
+    await expect(service.getInputFieldsByServiceId('nope'))
+      .rejects.toMatchObject({ statusCode: 404 });
+    repo.findInputFieldById.mockResolvedValue(null);
+    await expect(service.updateInputField(actor, 'nope', {} as never))
+      .rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('admin writes fail closed without audit wiring', async () => {
+    const { repo } = make();
+    const bare = new BillerService(repo as never);
+    await expect(bare.createBiller(actor, { code: 'X' } as never))
+      .rejects.toMatchObject({ statusCode: 500 });
+  });
+
+  it('returns amount, fee and total before paying', async () => {
+    const { service, quoteFee } = makeInquiry();
+    const res = await service.inquire(data);
+    expect(res).toMatchObject({
+      amount: '100.00', feeAmount: '2.50', totalAmount: '102.50', currency: 'EGP',
+    });
+    expect(quoteFee).toHaveBeenCalledWith({
+      serviceType: 'electricity', billerCode: 'ELECTROCO', amount: '100.00',
+    });
+  });
+
+  it('zero bill charges no fee and never asks the fee rules', async () => {
+    const { service, adapter, quoteFee } = makeInquiry();
+    adapter.inquire.mockResolvedValue({ billReference: 'BILL-0', amountEgp: '0.00', rawStatus: 'paid' });
+    const res = await service.inquire(data);
+    expect(res.feeAmount).toBe('0.00');
+    expect(res.totalAmount).toBe('0.00');
+    expect(quoteFee).not.toHaveBeenCalled();
+  });
+
+  it('404 unknown biller, 422 disabled biller, 404 disabled service', async () => {
+    const a = makeInquiry();
+    a.repo.findByCode.mockResolvedValue(null);
+    await expect(a.service.inquire(data)).rejects.toMatchObject({ statusCode: 404 });
+
+    const b = makeInquiry();
+    b.repo.findByCode.mockResolvedValue({ ...biller, status: BillerStatus.Disabled });
+    await expect(b.service.inquire(data)).rejects.toMatchObject({ statusCode: 422 });
+
+    const c = makeInquiry();
+    c.repo.findActiveServiceByType.mockResolvedValue(null);
+    await expect(c.service.inquire(data)).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('validates required catalog inputs and their format', async () => {
+    const { service } = makeInquiry();
+    await expect(service.inquire({ ...(data as object), accountReference: 'abc' } as never))
+      .rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining('invalid format') });
+    await expect(service.inquire({ ...(data as object), accountReference: ' ' } as never))
+      .rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining('required') });
+  });
+
+  it('maps biller timeout to 504 and integration failure to 502', async () => {
+    const a = makeInquiry();
+    a.adapter.inquire.mockRejectedValue(new BillerTimeoutError('slow'));
+    await expect(a.service.inquire(data)).rejects.toMatchObject({ statusCode: 504 });
+
+    const b = makeInquiry();
+    b.adapter.inquire.mockRejectedValue(new BillerIntegrationError('boom'));
+    await expect(b.service.inquire(data)).rejects.toMatchObject({ statusCode: 502 });
+  });
+
+  it('rejects an invalid amount returned by the biller', async () => {
+    const { service, adapter } = makeInquiry();
+    adapter.inquire.mockResolvedValue({ billReference: 'B', amountEgp: 'not-money', rawStatus: 'due' });
+    await expect(service.inquire(data)).rejects.toMatchObject({ statusCode: 502 });
   });
 });

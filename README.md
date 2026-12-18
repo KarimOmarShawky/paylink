@@ -19,15 +19,10 @@ money-moving request is idempotent.
 
 ## Run it
 
-Honest status: the brief asks for a README that lets a stranger run the
-system with two commands. That is **not true yet** — starting the containers
-takes the command below, but on a fresh database a manual
-first-run step (applying the SQL migrations) is still required before the
-user/payment endpoints work, because migrations are not applied
-automatically. Until migration-on-startup (or an equivalent one-command
-setup) lands, do not describe this as a two-command run.
+From a fresh clone, two commands start the full local stack:
 
 ```bash
+cd paylink
 docker compose up --build
 ```
 
@@ -35,30 +30,33 @@ Run it from the repository root: the root Compose file starts the API
 on <http://localhost:3000> with PostgreSQL, Redis and the three mock
 billers (ElectroCo, AquaCo, TopUpNet). The Compose file inside `api/`
 starts only the API, PostgreSQL and Redis, without the mock billers.
+On startup, before the API opens its port, it applies any pending SQL
+migrations in numeric filename order (`001` through `012`, including
+`011` notification dedupe and `012` reconciliation events) and checks
+the idempotent seed (biller catalog, services/input fields, and
+default fee rules). Applied migrations are recorded with checksums in
+`schema_migrations`; an existing manually migrated database is
+baselined instead of being recreated, and a failed migration stops
+startup with a clear error. Future numbered migrations are discovered
+automatically. No manual migration or seed step is needed on a fresh
+database.
+
 Optional check that it is alive:
 
 ```bash
 curl http://localhost:3000/health
 ```
 
-### First run only: create the tables (manual step 3)
+The Compose defaults are for local development only. Override
+`JWT_SECRET` and the biller secrets with long random values outside
+local development.
 
-Migrations are plain SQL in `api/src/lib/migrations/` and are not applied
-automatically yet, so on a fresh database the API starts and `/health`
-answers, but the user/payment endpoints fail until the tables exist.
-Run the migrations once, in filename order (`001` user through `012`
-reconciliation events, including `004` biller catalog, `007`
-notifications, `008` refund requests, `009` agent commission and
-`011` notification dedupe), from the repository root:
-
-```bash
-for f in api/src/lib/migrations/*.sql; do
-  docker compose exec -T db psql -U paylink -d paylink < "$f"
-done
-```
-
-Later runs against the same database volume do not need this step again,
-but a fresh clone / fresh volume always does.
+For the local demo, startup also creates one admin account from
+`ADMIN_EMAIL` / `ADMIN_PASSWORD` in Compose if it does not already
+exist: `admin@paylink.local` / `Admin123456!`. This is a local demo
+credential only. Outside local development, set a strong unique
+`ADMIN_PASSWORD` or set `ADMIN_EMAIL=` and `ADMIN_PASSWORD=` to skip
+admin bootstrap. An existing account is never promoted or overwritten.
 
 ### Run without Docker
 
@@ -69,7 +67,10 @@ npm install
 npm run dev
 ```
 
-You need PostgreSQL and Redis running locally for this mode.
+You need PostgreSQL and Redis running locally for this mode. The API
+still applies pending migrations and the idempotent seed before it
+starts listening. `npm run migrate:dev` runs the same migration and
+seed step without starting the API.
 
 ## Tests
 

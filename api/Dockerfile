@@ -18,6 +18,10 @@ COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=build /app/dist ./dist
+# The migration runner discovers SQL beside its compiled JavaScript.
+# TypeScript does not copy .sql files, so copy migrations and seed
+# explicitly; future numbered migrations are included automatically.
+COPY src/lib/migrations/*.sql ./dist/lib/migrations/
 
 # Run as the built-in non-root user.
 USER node
