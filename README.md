@@ -42,12 +42,15 @@ startup with a clear error. Future numbered migrations are discovered
 automatically. No manual migration or seed step is needed on a fresh
 database.
 
-Open the simple demo frontend at <http://localhost:3000/demo>. It can
+Open the demo frontend at <http://localhost:3000/demo>. It can
 register and log in a customer, top up the wallet, pay an ElectroCo
 electricity bill, show available/held balance and the payment result,
 and load transaction limits after logging in as the local demo admin.
 It is served by the API on the same origin, so the two-command startup
-above is unchanged and no CORS setup is needed.
+above is unchanged and no CORS setup is needed. The interface uses a
+small design system and section layout (customer, wallet, bill payment,
+admin, plus agent/support/report placeholders) so it can grow into the
+full product after the demo video without rebuilding the page.
 
 Optional check that it is alive:
 
