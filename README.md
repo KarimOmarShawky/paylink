@@ -31,8 +31,9 @@ on <http://localhost:3000> with PostgreSQL, Redis and the three mock
 billers (ElectroCo, AquaCo, TopUpNet). The Compose file inside `api/`
 starts only the API, PostgreSQL and Redis, without the mock billers.
 On startup, before the API opens its port, it applies any pending SQL
-migrations in numeric filename order (`001` through `012`, including
-`011` notification dedupe and `012` reconciliation events) and checks
+migrations in numeric filename order (`001` through `013`, including
+`011` notification dedupe, `012` reconciliation events, and `013`
+dynamic transaction limits) and checks
 the idempotent seed (biller catalog, services/input fields, and
 default fee rules). Applied migrations are recorded with checksums in
 `schema_migrations`; an existing manually migrated database is
@@ -90,7 +91,7 @@ without it they are skipped.
 | `user` | Register (creates an empty wallet atomically), login (JWT), upgrade, block/unblock |
 | `wallet` | Top-up by card / agent cash, owner-only, mandatory `Idempotency-Key` |
 | `ledger` | Signed entries, available/held buckets, balance and history derived from entries |
-| `payments` | State-pattern life cycle, hold → biller call → charge/release, Unknown recovery with re-query at 1/5/15 minutes, FR-18 limits from config, retry command for payment status queries |
+| `payments` | State-pattern life cycle, hold → biller call → charge/release, Unknown recovery with re-query at 1/5/15 minutes, FR-18 limits read from the dynamic transaction-limits table, retry command for payment status queries |
 | `fee` | Fee calculation endpoint (`POST /fees/calculate`), fee rules and promotions, and agent commission calculation (40% of the fee). The payment flow calls this calculator, and commission is credited to the agent's wallet when an agent-assisted payment completes (FR-17) |
 | `biller` + `biller_integration` | Biller catalog, bill inquiry (FR-8), TopUpNet callback (FR-14), and the ElectroCo/AquaCo/TopUpNet adapters that execute payments and re-query Unknown ones |
 | `notification` | SMS/push/email notifications for settled payments (FR-22/FR-23), subscribed to payment-settled events |
@@ -98,6 +99,8 @@ without it they are skipped.
 | `fraud` | Velocity rule (FR-19): more than 5 payments in 60 seconds blocks the account for 10 minutes (config) |
 | `audit` | Append-only audit log of money movements and admin actions (FR-25), support/admin read |
 | `reconciliation` | One biller's settlement-file intake over Redis Streams, comparison reports, and Unknown resolution from settlement evidence (FR-26) |
+| `limits` | Dynamic transaction limits stored in PostgreSQL; admins read and update them through `GET /limits` and `PATCH /limits` without redeploying (FR-24) |
+| `admin` | Admin daily totals for completed payments, fees earned, commissions paid, and failures per biller (FR-28) |
 
 ## Key design points
 
@@ -123,8 +126,11 @@ without it they are skipped.
   Africa/Cairo; absence from today's or an unattested file is only
   flagged. Amount/biller mismatches and Hard Case 7 stay flagged
   for support.
-- **Limits, biller timeout, and retry delays** live in environment config
-  (see `api/.env.example`), not in code.
+- **Transaction limits** are dynamic: payment creation reads the current
+  values from PostgreSQL, and an admin can update them through
+  `PATCH /limits` without redeploying; updates are audit-logged (FR-24).
+  Biller timeout and retry delays remain in environment config
+  (see `api/.env.example`).
 - **Service codes** for the fee module are the seeded fee-rule types:
   `electricity` and `water` (fixed 2.50 EGP), `mobile_topup` (1.5%,
   minimum 1 EGP), and `internet` (tiered 2/4 EGP). An unknown service
