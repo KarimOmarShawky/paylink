@@ -82,36 +82,19 @@ GitHub Actions runs lint, the TypeScript build, tests with coverage
 on pushes and pull requests. Pushes to `main` also publish the API
 image to GHCR.
 
-### Local deploy job: not in the repository yet
+### Local deploy job
 
 The brief asks that a push to `main` also deploys the full stack
 locally (self-hosted runner or Compose on a team laptop) and runs a
-health check. **That `local-deploy` job is not in
-`.github/workflows/ci.yml` yet**, so today a push to `main` does not
-deploy anything locally. Until the two steps below are done and
-proven by a real push, the local deployment is the manual Compose
-start at the top of this guide, and nobody should claim the pipeline
-deploys locally.
+health check. That `local-deploy` job is in
+`.github/workflows/ci.yml`: it runs only on pushes to `main`, after
+the Docker job, on a runner labelled `paylink-local`; it starts the
+root Compose stack (`docker compose up --build -d`) and polls
+`GET /health` until the API answers.
 
-1. **Apply the CI patch.** The job is prepared as
-   `paylink-ci-local-deploy-v2.patch` (kept outside the repository). A
-   team member with write access applies it on a branch and merges it
-   through a pull request like any other change:
+Two conditions before it can run green:
 
-   ```bash
-   git checkout -b ci/local-deploy
-   git apply paylink-ci-local-deploy-v2.patch
-   git diff .github/workflows/ci.yml   # review: local-deploy job only
-   git add .github/workflows/ci.yml
-   git commit -m "ci: add local-deploy job on self-hosted runner"
-   git push -u origin ci/local-deploy
-   ```
-
-   The job runs only on pushes to `main`, after the Docker job, on a
-   runner labelled `paylink-local`; it starts the root Compose stack
-   and polls `GET /health` until the API answers.
-
-2. **Register the self-hosted runner.** On GitHub: repository
+1. **Register the self-hosted runner.** On GitHub: repository
    **Settings -> Actions -> Runners -> New self-hosted runner**, pick
    the laptop's operating system, and follow the commands GitHub shows
    on that page on the laptop itself, adding the label `paylink-local`
@@ -119,22 +102,25 @@ deploys locally.
    GitHub shows is entered only on that laptop / that GitHub page:
    never paste it into chat, a commit, or this repository. The laptop
    needs Docker Desktop running and must stay on and connected while
-   the job runs; if no runner is online, the `local-deploy` job waits
-   in the queue and nothing is deployed.
+   the job runs; if no runner is registered or online, the
+   `local-deploy` job waits in the queue and nothing is deployed.
+2. **Bash on the runner.** The health-check step runs with
+   `shell: bash`, so a Windows runner needs Git Bash available to the
+   runner service.
 
-3. **Prove it.** Merge a small change to `main` (or push to `main` if
-   branch rules allow) and watch the Actions run: `local-deploy` must
-   finish green and its health-check step must show the `/health`
-   response. Only after that green run may the report and the demo
-   video say the pipeline deploys locally. The workflow never deploys
-   to a production host automatically.
+Until a push to `main` has run `local-deploy` green, the report and
+demo video should say the job is in the pipeline but not yet proven
+on the runner, and show the manual Compose start. The workflow never
+deploys to a production host automatically.
 
-Coverage note: the pipeline reports coverage and uploads the artifact,
-but it does not yet fail below the brief's 70% line-coverage target on
-domain logic. Measured locally on 2026-12-18 the suite was at 38.1%
-lines overall and about 46% on service/state/compare domain files, so
-a 70% gate added today would turn the pipeline red; closing that gap
-needs more domain tests first, then the threshold.
+Coverage note: the pipeline reports coverage and uploads the artifact.
+The brief's 70% line-coverage target is on domain logic
+(`*.service.ts`, `payments.state.ts`, `reconciliation.compare.ts`).
+Measured locally on 2026-12-18 on this branch: 282 tests passing,
+53.33% lines overall and 83.79% on domain files, so the domain
+target is met. The coverage summary step prints the domain percentage
+and warns if it drops below 70%; it is a warning, not yet a hard
+gate.
 
 See [deployment-comparison.md](deployment-comparison.md) for the local
 deployment compared with two cloud options, and

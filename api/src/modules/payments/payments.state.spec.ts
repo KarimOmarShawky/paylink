@@ -1,16 +1,11 @@
 import { PaymentStatus } from './payments.model';
 import {
   CompletedState,
-  FailedState,
-  FundsHeldState,
   InitiatedState,
   InvalidPaymentTransitionError,
   PaymentContext,
   paymentStateFor,
-  RefundedState,
-  RejectedState,
   SentToBillerState,
-  UnknownState,
 } from './payments.state';
 
 describe('Payment State Pattern', () => {
