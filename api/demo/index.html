@@ -10,19 +10,19 @@
       --bg:#f4f7f9;--surface:#fff;--surface-2:#edf3f6;--text:#12232f;--muted:#617684;
       --line:#d9e4ea;--brand:#0f6f9f;--brand-2:#0b587e;--accent:#19a7a0;--navy:#0d2f45;--navy-2:#123f5c;--sand:#e8dccb;
       --success:#177245;--success-bg:#e7f6ec;--danger:#b42318;--danger-bg:#feeceb;
-      --warning:#8a6100;--warning-bg:#fff4d6;--radius:16px;--shadow:0 10px 30px rgba(20,33,43,.07)
+      --warning:#8a6100;--warning-bg:#fff4d6;--radius:16px;--shadow:0 10px 30px rgba(20,33,43,.07);--ease:cubic-bezier(.22,1,.36,1);--motion:.35s
     }
     *{box-sizing:border-box}html{scroll-behavior:smooth}
     body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,Arial,sans-serif}
     button,input,select{font:inherit}
     .app{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100vh}
     .sidebar{position:sticky;top:0;height:100vh;padding:24px 18px;background:linear-gradient(180deg,var(--navy),var(--navy-2));color:#eaf4f9;box-shadow:18px 0 40px rgba(13,47,69,.10)}
-    .brand{display:flex;align-items:center;gap:12px;margin-bottom:30px}
+    .brand{display:flex;align-items:center;gap:12px;margin-bottom:30px;transition:transform var(--motion) var(--ease)}.brand:hover{transform:translateY(-2px)}.brand-mark{transition:transform var(--motion) var(--ease),background var(--motion) var(--ease)}.brand:hover .brand-mark{transform:rotate(-4deg) scale(1.05);background:rgba(25,167,160,.18)}
     .brand-mark{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16)} .brand-mark svg{width:34px;height:34px;display:block}
     .brand strong{font-size:22px}.brand small{display:block;color:#a9c2d0;margin-top:2px}
     .nav-label{color:#8fb0c2;font-size:12px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;margin:22px 10px 8px}
-    .nav a,.nav span{display:flex;justify-content:space-between;align-items:center;color:#dcebf3;text-decoration:none;padding:11px 12px;border-radius:10px;margin:3px 0}
-    .nav a{border:1px solid transparent}.nav a:hover{background:rgba(255,255,255,.08);color:white}.nav a.active{background:rgba(25,167,160,.18);border-color:rgba(25,167,160,.35);color:white}
+    .nav a,.nav span{display:flex;justify-content:space-between;align-items:center;color:#dcebf3;text-decoration:none;padding:11px 12px;border-radius:10px;margin:3px 0;transition:background var(--motion) var(--ease),color var(--motion) var(--ease),transform var(--motion) var(--ease),border-color var(--motion) var(--ease)}
+    .nav a{border:1px solid transparent}.nav a:hover{background:rgba(255,255,255,.08);color:white;transform:translateX(4px)}.nav a:focus-visible{outline:3px solid rgba(25,167,160,.55);outline-offset:2px}.nav a.active{background:rgba(25,167,160,.18);border-color:rgba(25,167,160,.35);color:white;transform:translateX(4px)}
     .nav .soon{color:#8fb0c2}.pill{font-size:11px;padding:3px 7px;border-radius:999px;background:rgba(255,255,255,.13)}
     .sidebar-note{margin-top:28px;padding:14px;border:1px solid rgba(255,255,255,.14);border-radius:14px;color:#b9d0dd;font-size:13px;line-height:1.5}
     .main{min-width:0;padding:26px clamp(16px,3vw,38px) 48px}
@@ -30,13 +30,13 @@
     .eyebrow{color:var(--brand);font-weight:800;font-size:13px;letter-spacing:.08em;text-transform:uppercase}
     h1{margin:4px 0 6px;font-size:clamp(28px,4vw,42px);letter-spacing:-.03em}
     .subtitle{margin:0;color:var(--muted);line-height:1.55;max-width:720px}
-    .session{display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:8px 12px;box-shadow:var(--shadow);white-space:nowrap}
-    .dot{width:10px;height:10px;border-radius:50%;background:#a7b5bf}.dot.on{background:var(--accent)}
+    .session{display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:8px 12px;box-shadow:var(--shadow);white-space:nowrap;transition:transform var(--motion) var(--ease),box-shadow var(--motion) var(--ease)}.session:hover{transform:translateY(-2px)}
+    .dot{width:10px;height:10px;border-radius:50%;background:#a7b5bf;transition:background var(--motion) var(--ease),box-shadow var(--motion) var(--ease)}.dot.on{background:var(--accent);box-shadow:0 0 0 0 rgba(25,167,160,.45);animation:dotPulse 2s infinite}@keyframes dotPulse{70%{box-shadow:0 0 0 8px rgba(25,167,160,0)}100%{box-shadow:0 0 0 0 rgba(25,167,160,0)}}
     .hero{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(260px,.8fr);gap:16px;margin-bottom:16px}
-    .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px;box-shadow:var(--shadow)}
+    .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px;box-shadow:var(--shadow);transition:transform var(--motion) var(--ease),box-shadow var(--motion) var(--ease),border-color var(--motion) var(--ease)}.card:hover{transform:translateY(-3px);box-shadow:0 16px 36px rgba(20,33,43,.11);border-color:#c4d6e1}.reveal{opacity:0;transform:translateY(18px)}.reveal.in-view{opacity:1;transform:translateY(0);transition:opacity .55s var(--ease),transform .55s var(--ease);transition-delay:var(--delay,0s)}.reveal.in-view:hover{transform:translateY(-3px)}
     .wallet{background:linear-gradient(135deg,#0d3d57,#0f6f9f 58%,#19a7a0);color:white;border:0}
     .wallet .muted{color:#c9e4ef}.balance-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px}
-    .metric{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.16);border-radius:14px;padding:16px}
+    .metric{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.16);border-radius:14px;padding:16px;transition:transform var(--motion) var(--ease),background var(--motion) var(--ease)}.metric:hover{transform:translateY(-2px);background:rgba(255,255,255,.17)}.metric strong.value-updated{animation:valuePop .55s var(--ease)}@keyframes valuePop{0%{transform:translateY(6px) scale(.97);opacity:.45}60%{transform:translateY(-2px) scale(1.03);opacity:1}100%{transform:none}}
     .metric span{display:block;color:#c9e4ef;font-size:13px}.metric strong{display:block;font-size:clamp(24px,3vw,34px);margin-top:6px}
     .steps{display:grid;gap:10px;margin-top:14px}.step{display:flex;gap:10px;align-items:flex-start;color:var(--muted);line-height:1.45}
     .step b{width:26px;height:26px;flex:0 0 26px;border-radius:50%;display:grid;place-items:center;background:var(--surface-2);color:var(--brand)}
@@ -44,21 +44,21 @@
     .section-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;margin-bottom:6px}
     h2{margin:0;font-size:21px}.hint{color:var(--muted);font-size:14px;line-height:1.55}
     label{display:block;font-weight:750;margin:14px 0 6px}
-    input,select{width:100%;padding:12px 13px;border:1px solid #bccbd6;border-radius:11px;background:white;color:var(--text);outline:none}
-    input:focus,select:focus{border-color:var(--brand);box-shadow:0 0 0 4px rgba(15,111,159,.13)}
-    .btn{border:0;border-radius:11px;padding:12px 17px;margin-top:16px;background:var(--brand);color:white;font-weight:800;cursor:pointer}
-    .btn:hover{background:var(--brand-2)}.btn.secondary{background:var(--surface-2);color:var(--text)}
+    input,select{width:100%;padding:12px 13px;border:1px solid #bccbd6;border-radius:11px;background:white;color:var(--text);outline:none;transition:border-color var(--motion) var(--ease),box-shadow var(--motion) var(--ease),transform var(--motion) var(--ease)}input:hover,select:hover{border-color:#9fb8c8}
+    input:focus,select:focus{border-color:var(--brand);box-shadow:0 0 0 4px rgba(15,111,159,.13);transform:translateY(-1px)}
+    .btn{border:0;border-radius:11px;padding:12px 17px;margin-top:16px;background:var(--brand);color:white;font-weight:800;cursor:pointer;transition:background var(--motion) var(--ease),transform var(--motion) var(--ease),box-shadow var(--motion) var(--ease),opacity var(--motion) var(--ease)}
+    .btn:hover{background:var(--brand-2);transform:translateY(-2px);box-shadow:0 10px 20px rgba(15,111,159,.20)}.btn:active{transform:translateY(0) scale(.98);box-shadow:none}.btn:focus-visible{outline:3px solid rgba(25,167,160,.45);outline-offset:3px}.btn.secondary{background:var(--surface-2);color:var(--text)}
     .btn.ghost{background:transparent;color:var(--brand);border:1px solid var(--line)}
-    .btn:disabled{opacity:.55;cursor:wait}.actions{display:flex;gap:10px;flex-wrap:wrap}
-    .message{display:none;padding:14px 16px;border-radius:13px;margin-bottom:16px;white-space:pre-wrap;line-height:1.5}
+    .btn:disabled{opacity:.55;cursor:wait;transform:none;box-shadow:none}.btn.is-loading{position:relative}.btn.is-loading::after{content:'';display:inline-block;width:13px;height:13px;margin-left:9px;border:2px solid rgba(255,255,255,.45);border-top-color:white;border-radius:50%;vertical-align:-2px;animation:spin .7s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.actions{display:flex;gap:10px;flex-wrap:wrap}
+    .message{display:none;padding:14px 16px;border-radius:13px;margin-bottom:16px;white-space:pre-wrap;line-height:1.5}.message.show{animation:messageIn .4s var(--ease)}@keyframes messageIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
     .message.ok{display:block;background:var(--success-bg);border:1px solid #9bd3ae;color:#0d4d2c}
     .message.error{display:block;background:var(--danger-bg);border:1px solid #f0aaa4;color:#7a1d15}
     .message.loading{display:block;background:var(--warning-bg);border:1px solid #e6cb7a;color:#684a00}
-    .empty{border:1.5px dashed #c3d2dc;border-radius:14px;padding:22px;text-align:center;color:var(--muted);background:#fbfcfd}
-    .result{margin-top:14px}.result:empty{display:none}
+    .empty{border:1.5px dashed #c3d2dc;border-radius:14px;padding:22px;text-align:center;color:var(--muted);background:#fbfcfd;animation:fadeIn .4s var(--ease)}@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+    .result{margin-top:14px}.result:empty{display:none}.result.result-animate{animation:resultIn .45s var(--ease)}@keyframes resultIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
     .kv{display:grid;grid-template-columns:150px minmax(0,1fr);gap:8px 14px;margin-top:12px}
     .kv dt{color:var(--muted)}.kv dd{margin:0;font-weight:700;overflow-wrap:anywhere}
-    .status-badge{display:inline-block;padding:5px 10px;border-radius:999px;background:var(--surface-2);font-weight:800}
+    .status-badge{display:inline-block;padding:5px 10px;border-radius:999px;background:var(--surface-2);font-weight:800;animation:badgePop .45s var(--ease)}@keyframes badgePop{0%{transform:scale(.85);opacity:0}70%{transform:scale(1.06)}100%{transform:scale(1);opacity:1}}
     .status-badge.completed{background:var(--success-bg);color:var(--success)}
     .status-badge.failed,.status-badge.rejected{background:var(--danger-bg);color:var(--danger)}
     .status-badge.unknown{background:var(--warning-bg);color:var(--warning)}
@@ -68,8 +68,15 @@
     .future{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:14px}
     .future div{border:1px solid var(--line);border-radius:14px;padding:15px;background:#fbfcfd}
     .future strong{display:block;margin-bottom:5px}.future span{color:var(--muted);font-size:13px;line-height:1.45}
+    .features{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-top:14px}
+    .feature{border:1px solid var(--line);border-radius:14px;padding:15px;background:#fbfcfd;transition:transform var(--motion) var(--ease),border-color var(--motion) var(--ease),box-shadow var(--motion) var(--ease)}
+    .feature:hover{transform:translateY(-3px);border-color:#b8d2df;box-shadow:0 12px 24px rgba(20,33,43,.08)}
+    .feature strong{display:block;margin-bottom:5px}.feature span{color:var(--muted);font-size:13px;line-height:1.45}
+    .team-names{margin-top:16px;padding:18px 20px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow);text-align:center}
+    .team-names .eyebrow{margin-bottom:8px}.team-names p{margin:0;color:var(--text);font-weight:750;line-height:1.7}
     @media(max-width:900px){.app{grid-template-columns:1fr}.sidebar{position:static;height:auto}.nav{display:flex;overflow:auto}.nav-label,.sidebar-note{display:none}.nav a,.nav span{white-space:nowrap}.hero,.grid{grid-template-columns:1fr}.topbar{align-items:flex-start;flex-direction:column}}
     @media(max-width:560px){.balance-grid{grid-template-columns:1fr}.kv{grid-template-columns:1fr}.kv dd{margin-bottom:6px}.btn{width:100%}}
+    @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}.reveal{opacity:1;transform:none}.card:hover,.btn:hover,.nav a:hover,.nav a.active,.feature:hover,.metric:hover{transform:none}}
   </style>
 </head>
 <body>
@@ -95,6 +102,7 @@
       <a href="#pay-bill">Pay a bill</a>
       <div class="nav-label">Operations</div>
       <a href="#admin">Admin limits</a>
+      <a href="#features">Features</a>
       <span class="soon">Agent <span class="pill">Later</span></span>
       <span class="soon">Support <span class="pill">Later</span></span>
       <span class="soon">Reports <span class="pill">Later</span></span>
@@ -190,16 +198,25 @@
         <div class="result" id="limitsResult"><div class="empty">Limits have not been loaded yet.</div></div>
       </section>
 
-      <section class="card">
-        <div class="section-head"><div><h2>Product foundation</h2><p class="hint">The layout is ready to grow after the video without changing the demo flow.</p></div></div>
-        <div class="future">
-          <div><strong>Customer</strong><span>Wallet, bills, history and notifications.</span></div>
-          <div><strong>Agent</strong><span>Pay for customers and track commission.</span></div>
-          <div><strong>Admin</strong><span>Limits, fees, billers and daily totals.</span></div>
-          <div><strong>Support</strong><span>Unknown payments, refunds and audit review.</span></div>
+      <section class="card" id="features">
+        <div class="section-head"><div><h2>What PayLink does</h2><p class="hint">One wallet for bill payments, with clear money movement and operations tools behind it.</p></div></div>
+        <div class="features">
+          <div class="feature"><strong>Wallet</strong><span>Top up and track available and held money separately.</span></div>
+          <div class="feature"><strong>Bill payments</strong><span>Pay ElectroCo, AquaCo and TopUpNet bills through one flow.</span></div>
+          <div class="feature"><strong>Fees</strong><span>Clear service fees and agent commission on completed payments.</span></div>
+          <div class="feature"><strong>Notifications</strong><span>Email and SMS updates when a payment is settled.</span></div>
+          <div class="feature"><strong>Refunds</strong><span>Failed payments release the hold, and approved refunds return the bill amount.</span></div>
+          <div class="feature"><strong>Reconciliation</strong><span>Settlement files are matched and unknown payments are resolved safely.</span></div>
+          <div class="feature"><strong>Limits</strong><span>Admins can update transaction limits without redeploying.</span></div>
+          <div class="feature"><strong>Admin totals</strong><span>Daily payments, fees, commissions and failures per biller.</span></div>
+          <div class="feature"><strong>Audit and ledger</strong><span>Every money movement is recorded in the ledger and audit log.</span></div>
         </div>
       </section>
     </div>
+    <footer class="team-names reveal">
+      <div class="eyebrow">Built by</div>
+      <p>Karim Omar Shawky Mahmoud &middot; Amal Hamdy Khedr Mohammed &middot; Omar Ragab &middot; Nada Nabil</p>
+    </footer>
   </main>
 </div>
 
@@ -211,11 +228,14 @@
   function showMessage(text, type = 'ok') {
     message.textContent = text;
     message.className = `message ${type}`;
+    void message.offsetWidth;
+    message.classList.add('show');
   }
 
   function setLoading(button, loading, label) {
     if (!button) return;
     button.disabled = loading;
+    button.classList.toggle('is-loading', loading);
     if (loading) {
       button.dataset.label = button.textContent;
       button.textContent = label || 'Working...';
@@ -236,6 +256,9 @@
   function details(target, rows) {
     if (!target) return;
     target.innerHTML = `<dl class="kv">${rows.map(([key, value]) => `<dt>${key}</dt><dd>${value ?? '—'}</dd>`).join('')}</dl>`;
+    target.classList.remove('result-animate');
+    void target.offsetWidth;
+    target.classList.add('result-animate');
   }
 
   function newIdempotencyKey() {
@@ -261,10 +284,19 @@
     return data;
   }
 
+  function setMoneyValue(element, value) {
+    const next = `${value} EGP`;
+    if (element.textContent === next) return;
+    element.textContent = next;
+    element.classList.remove('value-updated');
+    void element.offsetWidth;
+    element.classList.add('value-updated');
+  }
+
   function updateBalance(balance) {
     if (!balance) return;
-    $('#available').textContent = `${balance.available} EGP`;
-    $('#held').textContent = `${balance.held} EGP`;
+    setMoneyValue($('#available'), balance.available);
+    setMoneyValue($('#held'), balance.held);
   }
 
   async function refreshBalance() {
@@ -290,6 +322,31 @@
       setLoading(button, false);
     }
   }
+
+  document.querySelectorAll('.topbar, .hero > *, .grid > .card').forEach((element, index) => {
+    element.classList.add('reveal');
+    element.style.setProperty('--delay', `${Math.min(index, 8) * 0.05}s`);
+  });
+  const revealObserver = 'IntersectionObserver' in window
+    ? new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('in-view');
+            revealObserver.unobserve(entry.target);
+          }
+        });
+      }, { threshold: 0.12 })
+    : null;
+  document.querySelectorAll('.reveal').forEach((element) => {
+    if (revealObserver) revealObserver.observe(element);
+    else element.classList.add('in-view');
+  });
+  document.querySelectorAll('.nav a').forEach((link) => {
+    link.addEventListener('click', () => {
+      document.querySelectorAll('.nav a').forEach((item) => item.classList.remove('active'));
+      link.classList.add('active');
+    });
+  });
 
   $('#registerForm').addEventListener('submit', async (event) => {
     event.preventDefault();
