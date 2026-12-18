@@ -546,3 +546,108 @@ describe('FeeService', () => {
     ).toBe(false);
   });
 });
+
+// Additional cases merged from the coverage pass; existing tests above are unchanged.
+describe('FeeService additional coverage', () => {
+function rule(overrides: Partial<FeeRule> = {}): FeeRule {
+  return {
+    id: 'rule-1',
+    service_type: 'electricity',
+    biller_code: null,
+    fee_model: FeeModel.Fixed,
+    fixed_amount: '2.50',
+    percentage_rate: null,
+    min_fee: null,
+    tier_threshold: null,
+    lower_tier_fee: null,
+    upper_tier_fee: null,
+    commission_rate: '0.4000',
+    is_active: true,
+    created_at: new Date('2026-12-01T00:00:00Z'),
+    updated_at: new Date('2026-12-01T00:00:00Z'),
+    ...overrides,
+  };
+}
+
+function makeService(repoOverrides: Record<string, unknown> = {}, withAudit = true) {
+  const repo = {
+    findActiveRule: jest.fn(),
+    findActivePromotion: jest.fn().mockResolvedValue(null),
+    listRules: jest.fn().mockResolvedValue([]),
+    findRuleById: jest.fn(),
+    updateRule: jest.fn(),
+    listPromotions: jest.fn().mockResolvedValue([]),
+    createPromotion: jest.fn(),
+    ...repoOverrides,
+  };
+  const client = {};
+  const database = {
+    transaction: jest.fn(async (fn: (c: unknown) => Promise<unknown>) => fn(client)),
+  };
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
+  const service = withAudit
+    ? new FeeService(repo as never, database as never, audit as never)
+    : new FeeService(repo as never);
+  return { service, repo, database, audit, client };
+}
+
+  it.each([
+    [{ fee_model: FeeModel.Fixed, fixed_amount: null }, 'missing fixedAmount'],
+    [
+      { fee_model: FeeModel.Percentage, fixed_amount: null, percentage_rate: null, min_fee: '1.00' },
+      'requires percentageRate',
+    ],
+    [
+      { fee_model: FeeModel.Tiered, fixed_amount: null, tier_threshold: '5.00', lower_tier_fee: null, upper_tier_fee: '1.00' },
+      'requires tierThreshold',
+    ],
+  ])('rejects an incomplete rule %#', async (overrides, message) => {
+    const { service, repo } = makeService();
+    repo.findActiveRule.mockResolvedValue(rule(overrides as Partial<FeeRule>));
+    await expect(
+      service.calculateFee({ serviceType: 'electricity', amount: '10.00' } as never),
+    ).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining(message) });
+  });
+
+  it.each(['-5.00', 'abc', '1.234', ''])('rejects invalid amount %p', async (amount) => {
+    const { service, repo } = makeService();
+    repo.findActiveRule.mockResolvedValue(rule());
+    await expect(
+      service.calculateFee({ serviceType: 'electricity', amount } as never),
+    ).rejects.toMatchObject({ statusCode: 422 });
+  });
+
+  it('commission rounds half up to the piaster', () => {
+    const { service } = makeService();
+    expect(service.calculateAgentCommission('2.51', '0.4000')).toBe('1.00'); // 1.004
+    expect(service.calculateAgentCommission('2.53', '0.4000')).toBe('1.01'); // 1.012
+    expect(service.calculateAgentCommission('0.01', '0.5000')).toBe('0.01'); // 0.005 half up
+    expect(service.calculateAgentCommission('10.00', '0')).toBe('0.00');
+  });
+
+  it('lists rules and promotions as DTOs', async () => {
+    const { service, repo } = makeService();
+    repo.listRules.mockResolvedValue([rule()]);
+    repo.listPromotions.mockResolvedValue([
+      {
+        id: 'p1', biller_code: 'ELEC', service_type: 'electricity',
+        start_at: new Date(), end_at: new Date(), is_active: true,
+        created_at: new Date(), updated_at: new Date(),
+      },
+    ]);
+    const rules = await service.listRules();
+    expect(rules[0]).toMatchObject({ serviceType: 'electricity', fixedAmount: '2.50' });
+    const promos = await service.listPromotions();
+    expect(promos[0]).toMatchObject({ billerCode: 'ELEC' });
+  });
+
+  it('admin operations fail closed without audit wiring', async () => {
+    const { service } = makeService({}, false);
+    await expect(
+      service.updateRule({ id: 'a', role: 'admin' }, 'rule-1', {} as never),
+    ).rejects.toMatchObject({ statusCode: 500 });
+    await expect(
+      service.createPromotion({ id: 'a', role: 'admin' }, {} as never),
+    ).rejects.toMatchObject({ statusCode: 500 });
+  });
+});

@@ -247,3 +247,116 @@ describe('RefundService', () => {
     expect(refunds.listForSupport).toHaveBeenCalledWith(10, 20, 'pending');
   });
 });
+
+// Additional cases merged from the coverage pass; existing tests above are unchanged.
+describe('RefundService additional coverage', () => {
+const customer = { id: 'user-1', role: 'customer' } as never;
+const support = { id: 'support-1', role: 'support' } as never;
+
+function payment(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'pay-1',
+    user_id: 'user-1',
+    wallet_id: 'wallet-1',
+    amount: '100.00',
+    fee_amount: '2.50',
+    total_amount: '102.50',
+    status: 'completed',
+    ...overrides,
+  };
+}
+
+function request(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'refund-1',
+    payment_id: 'pay-1',
+    user_id: 'user-1',
+    amount: '100.00',
+    status: RefundRequestStatus.Pending,
+    reason: 'wrong bill',
+    rejection_reason: null,
+    reviewed_by: null,
+    created_at: new Date(),
+    reviewed_at: null,
+    ...overrides,
+  };
+}
+
+function makeService() {
+  const refundRepo = {
+    findPayment: jest.fn(),
+    findPaymentForUpdate: jest.fn(),
+    create: jest.fn(),
+    findById: jest.fn(),
+    findByIdForUpdate: jest.fn(),
+    markPaymentRefunded: jest.fn().mockResolvedValue(undefined),
+    updateReview: jest.fn(),
+    listForSupport: jest.fn().mockResolvedValue(['support-list']),
+    listForUser: jest.fn().mockResolvedValue(['user-list']),
+  };
+  const walletRepo = {
+    findByUserIdForUpdate: jest.fn().mockResolvedValue({ id: 'wallet-1', user_id: 'user-1' }),
+  };
+  const ledgerRepo = { insertEntry: jest.fn().mockResolvedValue(undefined) };
+  const client = {};
+  const database = {
+    transaction: jest.fn(async (fn: (c: unknown) => Promise<unknown>) => fn(client)),
+  };
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
+  const service = new RefundService(
+    refundRepo as never,
+    walletRepo as never,
+    ledgerRepo as never,
+    database as never,
+    audit as never,
+  );
+  return { service, refundRepo, walletRepo, ledgerRepo, audit };
+}
+
+
+  function setup() {
+    const ctx = makeService();
+    ctx.refundRepo.findById.mockResolvedValue(request());
+    ctx.refundRepo.findPaymentForUpdate.mockResolvedValue(payment());
+    ctx.refundRepo.findByIdForUpdate.mockResolvedValue(request());
+    return ctx;
+  }
+
+
+  it('404s for a missing payment', async () => {
+    const { service, refundRepo } = makeService();
+    refundRepo.findPayment.mockResolvedValue(null);
+    await expect(service.createRequest(customer, 'nope')).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('404s for a missing request', async () => {
+    const { service, refundRepo } = makeService();
+    refundRepo.findById.mockResolvedValue(null);
+    await expect(
+      service.reviewRequest(support, 'nope', { status: 'approved' } as never),
+    ).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('approval 409s if the payment is no longer completed', async () => {
+    const { service, refundRepo, ledgerRepo } = setup();
+    refundRepo.findPaymentForUpdate.mockResolvedValue(payment({ status: 'refunded' }));
+    await expect(
+      service.reviewRequest(support, 'refund-1', { status: 'approved' } as never),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(ledgerRepo.insertEntry).not.toHaveBeenCalled();
+  });
+
+  it('support and admin see the support list, customers only their own', async () => {
+    const { service, refundRepo } = makeService();
+    await expect(
+      service.listRequests(support, { limit: 10, offset: 0 } as never),
+    ).resolves.toEqual(['support-list']);
+    await expect(
+      service.listRequests({ id: 'admin-1', role: 'admin' } as never, { limit: 10, offset: 0 } as never),
+    ).resolves.toEqual(['support-list']);
+    await expect(
+      service.listRequests(customer, { limit: 10, offset: 0, status: 'pending' } as never),
+    ).resolves.toEqual(['user-list']);
+    expect(refundRepo.listForUser).toHaveBeenCalledWith('user-1', 10, 0, 'pending');
+  });
+});
