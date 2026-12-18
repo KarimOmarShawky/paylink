@@ -287,6 +287,39 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/FeePromotion' }
         '403': { $ref: '#/components/responses/Error' }
+  /limits:
+    get:
+      summary: Current transaction limits (FR-18, FR-24)
+      responses:
+        '200':
+          description: Active limits
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransactionLimits' }
+        '401': { $ref: '#/components/responses/Error' }
+    patch:
+      summary: Update transaction limits without redeploying (admin, FR-24)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: At least one field; money values are exact decimal strings.
+              properties:
+                minAmount: { $ref: '#/components/schemas/Money' }
+                maxAmount: { $ref: '#/components/schemas/Money' }
+                basicDailyLimit: { $ref: '#/components/schemas/Money' }
+                verifiedDailyLimit: { $ref: '#/components/schemas/Money' }
+      responses:
+        '200':
+          description: Updated limits, applied to new payments immediately
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransactionLimits' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
   /payments:
     post:
       summary: |
@@ -864,6 +897,14 @@ components:
       pattern: '^(0|[1-9][0-9]{0,16})(\.[0-9]{1,2})?$'
       example: '350.00'
       description: Exact decimal EGP amount as a string
+    TransactionLimits:
+      type: object
+      properties:
+        minAmount: { $ref: '#/components/schemas/Money' }
+        maxAmount: { $ref: '#/components/schemas/Money' }
+        basicDailyLimit: { $ref: '#/components/schemas/Money' }
+        verifiedDailyLimit: { $ref: '#/components/schemas/Money' }
+        updatedAt: { type: string, format: date-time }
     Balance:
       type: object
       properties:
