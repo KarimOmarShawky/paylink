@@ -26,6 +26,8 @@ import {
   BillerOutcome,
   BillerStatusQuery,
   FeeCalculator,
+  LimitsReader,
+  PaymentLimits,
 } from './payments.ports';
 import { PaymentsRepository } from './payments.repo';
 import {
@@ -54,6 +56,7 @@ export interface PaymentsHooks {
   velocity?: VelocityService;
   audit?: AuditWriter;
   publishPaymentSettled?: PaymentSettledPublisher;
+  getLimits?: LimitsReader;
 }
 
 type AuditActor = { id: string | null; role: string };
@@ -1077,17 +1080,24 @@ export class PaymentsService {
       return 'Account is blocked';
     }
 
-    if (toPiasters(amount) < toPiasters(this.config.minAmount)) {
-      return `Amount is below the minimum of ${this.config.minAmount} EGP`;
+    const limits: PaymentLimits = (await this.hooks.getLimits?.(client)) ?? {
+      minAmount: this.config.minAmount,
+      maxAmount: this.config.maxAmount,
+      basicDailyLimit: this.config.basicDailyLimit,
+      verifiedDailyLimit: this.config.verifiedDailyLimit,
+    };
+
+    if (toPiasters(amount) < toPiasters(limits.minAmount)) {
+      return `Amount is below the minimum of ${limits.minAmount} EGP`;
     }
-    if (toPiasters(amount) > toPiasters(this.config.maxAmount)) {
-      return `Amount is above the maximum of ${this.config.maxAmount} EGP`;
+    if (toPiasters(amount) > toPiasters(limits.maxAmount)) {
+      return `Amount is above the maximum of ${limits.maxAmount} EGP`;
     }
 
     const dailyLimit =
       payer.verification_level === 'verified'
-        ? this.config.verifiedDailyLimit
-        : this.config.basicDailyLimit;
+        ? limits.verifiedDailyLimit
+        : limits.basicDailyLimit;
     const todayTotal = await this.paymentsRepository.sumToday(
       payer.id,
       client,
