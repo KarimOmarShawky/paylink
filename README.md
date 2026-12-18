@@ -52,6 +52,16 @@ small design system and section layout (customer, wallet, bill payment,
 admin, plus agent/support/report placeholders) so it can grow into the
 full product after the demo video without rebuilding the page.
 
+The real frontend lives in `web/` (React + TypeScript + Vite, English
+only). The same two-command startup builds and serves it at
+<http://localhost:8080>; its nginx proxies `/api` to the API service,
+so no CORS setup is needed. It covers customer wallet/top-up/ledger,
+biller catalog with fee preview before paying, payment lookup and
+refunds, notifications, and role-gated agent, support, admin and
+reports screens, with **Produced by** team names only. For frontend
+development instead: `cd web && npm install && npm run dev`, then open
+<http://localhost:5173> (Vite proxies `/api` to `http://localhost:3000`).
+
 Optional check that it is alive:
 
 ```bash
