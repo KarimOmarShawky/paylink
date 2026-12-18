@@ -6,6 +6,7 @@ import {
   migrationChecksum,
   runMigrations,
   sortMigrationFiles,
+  stripOuterTransactionMarkers,
 } from './migration-runner';
 
 interface FakeState {
@@ -378,5 +379,75 @@ describe('runMigrations', () => {
         now: () => now,
       }),
     ).rejects.toThrow('Timed out waiting 10ms for the migration lock');
+  });
+});
+
+describe('stripOuterTransactionMarkers', () => {
+  it('removes standalone BEGIN;/COMMIT; lines only', () => {
+    const sql = [
+      '-- header',
+      'BEGIN;',
+      'CREATE TABLE t (id int);',
+      'DO $$ BEGIN RAISE NOTICE \'x\'; END $$;',
+      '  commit ;  ',
+      '',
+    ].join('\n');
+    const stripped = stripOuterTransactionMarkers(sql);
+    expect(stripped).not.toMatch(/^\s*BEGIN\s*;/im);
+    expect(stripped).not.toMatch(/^\s*COMMIT\s*;/im);
+    expect(stripped).toContain('CREATE TABLE t (id int);');
+    // PL/pgSQL block markers are not standalone transaction markers.
+    expect(stripped).toContain("DO $$ BEGIN RAISE NOTICE 'x'; END $$;");
+  });
+
+  it('leaves a migration without transaction markers unchanged', () => {
+    const sql = 'CREATE TABLE t (id int);\n';
+    expect(stripOuterTransactionMarkers(sql)).toBe(sql);
+  });
+});
+
+describe('runMigrations with a self-wrapping migration (012 shape)', () => {
+  it('runs BEGIN;/COMMIT; file inside the runner transaction and records it before COMMIT', async () => {
+    const state: FakeState = {
+      applied: [],
+      tables: [],
+      columns: [],
+      indexes: [],
+      constraints: [],
+    };
+    const { pool, queries } = fakePool(state);
+    const sql =
+      'BEGIN;\nCREATE TABLE reconciliation_processed_events (event_id uuid);\nCOMMIT;\n';
+
+    const result = await runMigrations(pool, {
+      migrations: [
+        { name: '013_self_wrapping.sql', sql },
+      ],
+      seedSql: null,
+      logger: quiet,
+      sleep: noSleep,
+    });
+
+    expect(result.applied).toEqual(['013_self_wrapping.sql']);
+    const sent = queries.map((query) => query.sql);
+    // Exactly one BEGIN and one COMMIT reach the database: the runner's.
+    expect(sent.filter((q) => q === 'BEGIN')).toHaveLength(1);
+    expect(sent.filter((q) => q === 'COMMIT')).toHaveLength(1);
+    const body = sent.find((q) =>
+      q.includes('CREATE TABLE reconciliation_processed_events'),
+    );
+    expect(body).toBeDefined();
+    expect(body).not.toMatch(/^\s*BEGIN\s*;/im);
+    expect(body).not.toMatch(/^\s*COMMIT\s*;/im);
+    // schema_migrations row is written between BEGIN and COMMIT, and the
+    // recorded checksum still covers the original file contents.
+    const beginAt = sent.indexOf('BEGIN');
+    const insertAt = sent.findIndex((q) =>
+      q.includes('INSERT INTO schema_migrations'),
+    );
+    const commitAt = sent.indexOf('COMMIT');
+    expect(beginAt).toBeLessThan(insertAt);
+    expect(insertAt).toBeLessThan(commitAt);
+    expect(state.applied[0].checksum).toBe(migrationChecksum(sql));
   });
 });

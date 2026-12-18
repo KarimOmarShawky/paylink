@@ -46,6 +46,27 @@ fails loudly if a pre-existing table has a partial/different shape.
 On an existing database, back it up first; the runner applies only
 pending migrations, in filename order.
 
+## First admin account
+
+There is no public endpoint that creates an admin. On startup, after
+migrations and seed and before the API opens its port, the API checks
+`ADMIN_EMAIL` and `ADMIN_PASSWORD`. If both are set and no account uses
+that email, national ID, or phone number, it creates one verified
+`admin` user with an empty wallet and stores only a bcrypt password
+hash. If the account already exists, startup leaves its role and
+password unchanged. If either value is missing, or the password is
+shorter than 12 characters or a common weak password, bootstrap is
+skipped with a warning and no password is logged.
+
+The root and `api/` Compose files provide a local demo admin,
+`admin@paylink.local` / `Admin123456!`, so a fresh clone can log in as
+admin for refund approval and reconciliation. Those defaults are for
+local development only. Outside local development, override them with
+a strong unique password or set `ADMIN_EMAIL=` and `ADMIN_PASSWORD=`
+to disable bootstrap. `npm run create-admin` (built) or
+`npm run create-admin:dev` (from `api/`) runs migrations and the same
+idempotent bootstrap without starting the API.
+
 ## Health check
 
 ```bash
@@ -59,13 +80,63 @@ docker compose logs --tail=100 app
 GitHub Actions runs lint, the TypeScript build, tests with coverage
 (uploaded as the `coverage-report` artifact), and a Docker image build
 on pushes and pull requests. Pushes to `main` also publish the API
-image to GHCR and run the `local-deploy` job on a self-hosted runner
-labelled `paylink-local`: it starts the root Compose stack and polls
-`GET /health` until the API answers. A team laptop can serve as that
-runner; without one, the local-deploy job waits for a runner and the
-stack can still be started by hand with the two commands above. The
-workflow does not deploy to a production host automatically. See
-[deployment-comparison.md](deployment-comparison.md) for the local
+image to GHCR.
+
+### Local deploy job: not in the repository yet
+
+The brief asks that a push to `main` also deploys the full stack
+locally (self-hosted runner or Compose on a team laptop) and runs a
+health check. **That `local-deploy` job is not in
+`.github/workflows/ci.yml` yet**, so today a push to `main` does not
+deploy anything locally. Until the two steps below are done and
+proven by a real push, the local deployment is the manual Compose
+start at the top of this guide, and nobody should claim the pipeline
+deploys locally.
+
+1. **Apply the CI patch.** The job is prepared as
+   `paylink-ci-local-deploy-v2.patch` (kept outside the repository). A
+   team member with write access applies it on a branch and merges it
+   through a pull request like any other change:
+
+   ```bash
+   git checkout -b ci/local-deploy
+   git apply paylink-ci-local-deploy-v2.patch
+   git diff .github/workflows/ci.yml   # review: local-deploy job only
+   git add .github/workflows/ci.yml
+   git commit -m "ci: add local-deploy job on self-hosted runner"
+   git push -u origin ci/local-deploy
+   ```
+
+   The job runs only on pushes to `main`, after the Docker job, on a
+   runner labelled `paylink-local`; it starts the root Compose stack
+   and polls `GET /health` until the API answers.
+
+2. **Register the self-hosted runner.** On GitHub: repository
+   **Settings -> Actions -> Runners -> New self-hosted runner**, pick
+   the laptop's operating system, and follow the commands GitHub shows
+   on that page on the laptop itself, adding the label `paylink-local`
+   when the configuration step asks for labels. The registration token
+   GitHub shows is entered only on that laptop / that GitHub page:
+   never paste it into chat, a commit, or this repository. The laptop
+   needs Docker Desktop running and must stay on and connected while
+   the job runs; if no runner is online, the `local-deploy` job waits
+   in the queue and nothing is deployed.
+
+3. **Prove it.** Merge a small change to `main` (or push to `main` if
+   branch rules allow) and watch the Actions run: `local-deploy` must
+   finish green and its health-check step must show the `/health`
+   response. Only after that green run may the report and the demo
+   video say the pipeline deploys locally. The workflow never deploys
+   to a production host automatically.
+
+Coverage note: the pipeline reports coverage and uploads the artifact,
+but it does not yet fail below the brief's 70% line-coverage target on
+domain logic. Measured locally on 2026-12-18 the suite was at 38.1%
+lines overall and about 46% on service/state/compare domain files, so
+a 70% gate added today would turn the pipeline red; closing that gap
+needs more domain tests first, then the threshold.
+
+See [deployment-comparison.md](deployment-comparison.md) for the local
 deployment compared with two cloud options, and
 [demo-video-script.md](demo-video-script.md) for the 8-minute demo.
 

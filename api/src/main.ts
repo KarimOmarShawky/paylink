@@ -2,6 +2,7 @@ import { Server } from 'http';
 import { startServer } from './bootstrap';
 import { env } from './lib/config/env';
 import { Database } from './lib/db';
+import { bootstrapAdmin } from './lib/admin/bootstrap-admin';
 import { runMigrations } from './lib/migrations/migration-runner';
 
 const port = Number(process.env.PORT) || 3000;
@@ -15,6 +16,8 @@ async function start(): Promise<void> {
     port,
     runMigrationsOnStartup: env.db.runMigrationsOnStartup,
     runMigrations: () => runMigrations(Database.getInstance().getPool()),
+    bootstrapAdmin: () =>
+      bootstrapAdmin(Database.getInstance().getPool(), env.admin),
     // Load the app, event bus and reconciliation module only after
     // migrations: importing them wires schedulers, consumers and
     // event subscriptions that expect the schema to exist.

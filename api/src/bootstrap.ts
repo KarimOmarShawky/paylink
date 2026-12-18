@@ -4,6 +4,7 @@ export interface StartServerOptions {
   port: number;
   runMigrationsOnStartup: boolean;
   runMigrations: () => Promise<unknown>;
+  bootstrapAdmin?: () => Promise<unknown>;
   createApp: () =>
     | {
         listen: (port: number, callback: () => void) => Server;
@@ -27,6 +28,10 @@ export async function startServer(
     logger.warn(
       'RUN_MIGRATIONS_ON_STARTUP=false; starting without applying migrations.',
     );
+  }
+
+  if (options.bootstrapAdmin) {
+    await options.bootstrapAdmin();
   }
 
   const app = await options.createApp();

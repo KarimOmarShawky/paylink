@@ -51,6 +51,13 @@ The Compose defaults are for local development only. Override
 `JWT_SECRET` and the biller secrets with long random values outside
 local development.
 
+For the local demo, startup also creates one admin account from
+`ADMIN_EMAIL` / `ADMIN_PASSWORD` in Compose if it does not already
+exist: `admin@paylink.local` / `Admin123456!`. This is a local demo
+credential only. Outside local development, set a strong unique
+`ADMIN_PASSWORD` or set `ADMIN_EMAIL=` and `ADMIN_PASSWORD=` to skip
+admin bootstrap. An existing account is never promoted or overwritten.
+
 ### Run without Docker
 
 ```bash

@@ -14,7 +14,9 @@
     "test": "jest",
     "dev": "tsx watch src/main.ts",
     "migrate": "node dist/lib/migrations/run-migrations.js",
-    "migrate:dev": "tsx src/lib/migrations/run-migrations.ts"
+    "migrate:dev": "tsx src/lib/migrations/run-migrations.ts",
+    "create-admin": "node dist/lib/admin/create-admin.js",
+    "create-admin:dev": "tsx src/lib/admin/create-admin.ts"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",

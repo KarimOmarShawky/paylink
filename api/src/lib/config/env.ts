@@ -69,6 +69,13 @@ export const env = {
       true,
     ),
   },
+  admin: {
+    email: optional('ADMIN_EMAIL'),
+    password: process.env.ADMIN_PASSWORD,
+    name: optional('ADMIN_NAME'),
+    phoneNumber: optional('ADMIN_PHONE'),
+    nationalId: optional('ADMIN_NATIONAL_ID'),
+  },
   redis: {
     redisHost: optional('REDIS_HOST') ?? 'localhost',
     redisPort: Number(optional('REDIS_PORT') ?? '6379'),

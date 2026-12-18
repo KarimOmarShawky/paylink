@@ -9,6 +9,13 @@ services:
     environment:
       PORT: 3000
       RUN_MIGRATIONS_ON_STARTUP: "true"
+      # Local demo admin only. Override or set empty outside local
+      # development; bootstrap never overwrites an existing account.
+      ADMIN_EMAIL: ${ADMIN_EMAIL-admin@paylink.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD-Admin123456!}
+      ADMIN_NAME: ${ADMIN_NAME-PayLink Admin}
+      ADMIN_PHONE: ${ADMIN_PHONE-+201000000001}
+      ADMIN_NATIONAL_ID: ${ADMIN_NATIONAL_ID-29901011234567}
       DATABASE_URL: postgresql://paylink:${POSTGRES_PASSWORD:-paylink_pass}@db:5432/paylink_db
       REDIS_HOST: redis
       REDIS_PORT: 6379

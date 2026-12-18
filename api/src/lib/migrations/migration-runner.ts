@@ -66,6 +66,25 @@ export function migrationChecksum(sql: string): string {
     .digest('hex');
 }
 
+
+/**
+ * Remove a migration file's own outer transaction markers.
+ *
+ * Migration 012 (already merged on main) wraps its statements in
+ * BEGIN; ... COMMIT; so it was safe to run by hand. The runner now
+ * executes every pending migration inside its own transaction and
+ * records it in schema_migrations in that same transaction, so the
+ * file's markers must not reach PostgreSQL: a nested BEGIN only
+ * warns, and the file's COMMIT would close the runner's transaction
+ * before the schema_migrations row is written. Only standalone
+ * BEGIN;/COMMIT; lines are removed; the checksum is still computed
+ * from the original file contents, so editing nothing in 012 keeps
+ * existing checksums and baselines valid.
+ */
+export function stripOuterTransactionMarkers(sql: string): string {
+  return sql.replace(/^\s*(?:BEGIN|COMMIT)\s*;\s*$/gim, '');
+}
+
 export function sortMigrationFiles(
   files: MigrationFile[],
 ): MigrationFile[] {
@@ -521,7 +540,7 @@ export async function runMigrations(
 
       try {
         await client.query('BEGIN');
-        await client.query(migration.sql);
+        await client.query(stripOuterTransactionMarkers(migration.sql));
         await recordMigration(client, migration, false);
         await client.query('COMMIT');
       } catch (err) {
