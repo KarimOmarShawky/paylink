@@ -42,12 +42,18 @@ import { AuditAction } from '../audit/audit.model';
 import type { AuditWriter } from '../audit/audit.service';
 import type { VelocityService } from '../fraud/velocity.service';
 
-// Optional cross-cutting hooks (FR-19 velocity, FR-25 audit). The
-// routes wire the real implementations; unit tests that construct
-// the service without them keep testing the payment flow alone.
+// Optional cross-cutting hooks (FR-19 velocity, FR-25 audit, FR-22 event
+// publishing). The routes wire the real implementations; unit tests that
+// construct the service without them keep testing the payment flow alone.
+export type PaymentSettledPublisher = (
+  payment: Payment,
+  options?: PublishOptions,
+) => Promise<boolean | void>;
+
 export interface PaymentsHooks {
   velocity?: VelocityService;
   audit?: AuditWriter;
+  publishPaymentSettled?: PaymentSettledPublisher;
 }
 
 type AuditActor = { id: string | null; role: string };
@@ -703,7 +709,9 @@ export class PaymentsService {
   // recovery sweep retries it. Duplicate notification rows are
   // prevented by the notification module's unique index.
   async notifyReconciliationSettled(payment: Payment): Promise<void> {
-    const published = await this.publishPaymentSettled(payment, {
+    const publish =
+      this.hooks.publishPaymentSettled ?? this.publishPaymentSettled;
+    const published = await publish(payment, {
       durable: true,
     });
     if (published === false) {
@@ -1156,8 +1164,10 @@ export class PaymentsService {
   // or broker failures can never roll back money or block payment responses
   // (FR-22, hard case 5).
   private async notifyPaymentSettled(payment: Payment): Promise<void> {
+    const publish =
+      this.hooks.publishPaymentSettled ?? this.publishPaymentSettled;
     try {
-      await this.publishPaymentSettled(payment);
+      await publish(payment);
     } catch (error) {
       logger.error('Failed to publish payment settled event', {
         reference: payment.reference,

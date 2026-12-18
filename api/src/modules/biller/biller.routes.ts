@@ -15,6 +15,10 @@ import {
 } from '../biller_integration';
 import { BillerCallbackRepository } from '../biller_integration/topupnet-callback.repository';
 import { TopUpNetCallbackService } from '../biller_integration/topupnet-callback.service';
+import {
+  paymentEvents,
+  publishPaymentSettledFromPayment,
+} from '../notification/notification.payment-events';
 import { BillInquiryService } from './bill-inquiry.service';
 import { BillerController } from './biller.controller';
 import { BillerRepository } from './biller.repository';
@@ -61,6 +65,14 @@ const callbackPaymentsService = new PaymentsService(
   new WalletRepository(pool),
   new LedgerRepository(pool),
   database,
+  undefined,
+  undefined,
+  undefined,
+  undefined,
+  {
+    publishPaymentSettled: (payment, options) =>
+      publishPaymentSettledFromPayment(payment, paymentEvents, options),
+  },
 );
 const topUpNetCallbackService = new TopUpNetCallbackService(
   new BillerCallbackRepository(pool),
