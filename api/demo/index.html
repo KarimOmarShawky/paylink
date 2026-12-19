@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PayLink</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230d3d57'/%3E%3Cpath d='M18 20h17a12 12 0 0 1 0 24H29v8h-11z' fill='white'/%3E%3Ccircle cx='43' cy='43' r='7' fill='%2319a7a0'/%3E%3C/svg%3E">
+  <style>
+    :root{
+      --bg:#f4f7f9;--surface:#fff;--surface-2:#edf3f6;--text:#12232f;--muted:#617684;
+      --line:#d9e4ea;--brand:#0f6f9f;--brand-2:#0b587e;--accent:#19a7a0;--navy:#0d2f45;--navy-2:#123f5c;--sand:#e8dccb;
+      --success:#177245;--success-bg:#e7f6ec;--danger:#b42318;--danger-bg:#feeceb;
+      --warning:#8a6100;--warning-bg:#fff4d6;--radius:16px;--shadow:0 10px 30px rgba(20,33,43,.07);--ease:cubic-bezier(.22,1,.36,1);--motion:.35s
+    }
+    *{box-sizing:border-box}html{scroll-behavior:smooth}
+    body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,Arial,sans-serif}
+    button,input,select{font:inherit}
+    .app{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100vh}
+    .sidebar{position:sticky;top:0;height:100vh;padding:24px 18px;background:linear-gradient(180deg,var(--navy),var(--navy-2));color:#eaf4f9;box-shadow:18px 0 40px rgba(13,47,69,.10)}
+    .brand{display:flex;align-items:center;gap:12px;margin-bottom:30px;transition:transform var(--motion) var(--ease)}.brand:hover{transform:translateY(-2px)}.brand-mark{transition:transform var(--motion) var(--ease),background var(--motion) var(--ease)}.brand:hover .brand-mark{transform:rotate(-4deg) scale(1.05);background:rgba(25,167,160,.18)}
+    .brand-mark{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16)} .brand-mark svg{width:34px;height:34px;display:block}
+    .brand strong{font-size:22px}.brand small{display:block;color:#a9c2d0;margin-top:2px}
+    .nav-label{color:#8fb0c2;font-size:12px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;margin:22px 10px 8px}
+    .nav a,.nav span{display:flex;justify-content:space-between;align-items:center;color:#dcebf3;text-decoration:none;padding:11px 12px;border-radius:10px;margin:3px 0;transition:background var(--motion) var(--ease),color var(--motion) var(--ease),transform var(--motion) var(--ease),border-color var(--motion) var(--ease)}
+    .nav a{border:1px solid transparent}.nav a:hover{background:rgba(255,255,255,.08);color:white;transform:translateX(4px)}.nav a:focus-visible{outline:3px solid rgba(25,167,160,.55);outline-offset:2px}.nav a.active{background:rgba(25,167,160,.18);border-color:rgba(25,167,160,.35);color:white;transform:translateX(4px)}
+    .nav .soon{color:#8fb0c2}.pill{font-size:11px;padding:3px 7px;border-radius:999px;background:rgba(255,255,255,.13)}
+    .sidebar-note{margin-top:28px;padding:14px;border:1px solid rgba(255,255,255,.14);border-radius:14px;color:#b9d0dd;font-size:13px;line-height:1.5}
+    .main{min-width:0;padding:26px clamp(16px,3vw,38px) 48px}
+    .topbar{display:flex;justify-content:space-between;align-items:center;gap:18px;margin-bottom:22px}
+    .eyebrow{color:var(--brand);font-weight:800;font-size:13px;letter-spacing:.08em;text-transform:uppercase}
+    h1{margin:4px 0 6px;font-size:clamp(28px,4vw,42px);letter-spacing:-.03em}
+    .subtitle{margin:0;color:var(--muted);line-height:1.55;max-width:720px}
+    .session{display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:8px 12px;box-shadow:var(--shadow);white-space:nowrap;transition:transform var(--motion) var(--ease),box-shadow var(--motion) var(--ease)}.session:hover{transform:translateY(-2px)}
+    .dot{width:10px;height:10px;border-radius:50%;background:#a7b5bf;transition:background var(--motion) var(--ease),box-shadow var(--motion) var(--ease)}.dot.on{background:var(--accent);box-shadow:0 0 0 0 rgba(25,167,160,.45);animation:dotPulse 2s infinite}@keyframes dotPulse{70%{box-shadow:0 0 0 8px rgba(25,167,160,0)}100%{box-shadow:0 0 0 0 rgba(25,167,160,0)}}
+    .hero{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(260px,.8fr);gap:16px;margin-bottom:16px}
+    .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px;box-shadow:var(--shadow);transition:transform var(--motion) var(--ease),box-shadow var(--motion) var(--ease),border-color var(--motion) var(--ease)}.card:hover{transform:translateY(-3px);box-shadow:0 16px 36px rgba(20,33,43,.11);border-color:#c4d6e1}.reveal{opacity:0;transform:translateY(18px)}.reveal.in-view{opacity:1;transform:translateY(0);transition:opacity .55s var(--ease),transform .55s var(--ease);transition-delay:var(--delay,0s)}.reveal.in-view:hover{transform:translateY(-3px)}
+    .wallet{background:linear-gradient(135deg,#0d3d57,#0f6f9f 58%,#19a7a0);color:white;border:0}
+    .wallet .muted{color:#c9e4ef}.balance-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px}
+    .metric{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.16);border-radius:14px;padding:16px;transition:transform var(--motion) var(--ease),background var(--motion) var(--ease)}.metric:hover{transform:translateY(-2px);background:rgba(255,255,255,.17)}.metric strong.value-updated{animation:valuePop .55s var(--ease)}@keyframes valuePop{0%{transform:translateY(6px) scale(.97);opacity:.45}60%{transform:translateY(-2px) scale(1.03);opacity:1}100%{transform:none}}
+    .metric span{display:block;color:#c9e4ef;font-size:13px}.metric strong{display:block;font-size:clamp(24px,3vw,34px);margin-top:6px}
+    .steps{display:grid;gap:10px;margin-top:14px}.step{display:flex;gap:10px;align-items:flex-start;color:var(--muted);line-height:1.45}
+    .step b{width:26px;height:26px;flex:0 0 26px;border-radius:50%;display:grid;place-items:center;background:var(--surface-2);color:var(--brand)}
+    .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+    .section-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;margin-bottom:6px}
+    h2{margin:0;font-size:21px}.hint{color:var(--muted);font-size:14px;line-height:1.55}
+    label{display:block;font-weight:750;margin:14px 0 6px}
+    input,select{width:100%;padding:12px 13px;border:1px solid #bccbd6;border-radius:11px;background:white;color:var(--text);outline:none;transition:border-color var(--motion) var(--ease),box-shadow var(--motion) var(--ease),transform var(--motion) var(--ease)}input:hover,select:hover{border-color:#9fb8c8}
+    input:focus,select:focus{border-color:var(--brand);box-shadow:0 0 0 4px rgba(15,111,159,.13);transform:translateY(-1px)}
+    .btn{border:0;border-radius:11px;padding:12px 17px;margin-top:16px;background:var(--brand);color:white;font-weight:800;cursor:pointer;transition:background var(--motion) var(--ease),transform var(--motion) var(--ease),box-shadow var(--motion) var(--ease),opacity var(--motion) var(--ease)}
+    .btn:hover{background:var(--brand-2);transform:translateY(-2px);box-shadow:0 10px 20px rgba(15,111,159,.20)}.btn:active{transform:translateY(0) scale(.98);box-shadow:none}.btn:focus-visible{outline:3px solid rgba(25,167,160,.45);outline-offset:3px}.btn.secondary{background:var(--surface-2);color:var(--text)}
+    .btn.ghost{background:transparent;color:var(--brand);border:1px solid var(--line)}
+    .btn:disabled{opacity:.55;cursor:wait;transform:none;box-shadow:none}.btn.is-loading{position:relative}.btn.is-loading::after{content:'';display:inline-block;width:13px;height:13px;margin-left:9px;border:2px solid rgba(255,255,255,.45);border-top-color:white;border-radius:50%;vertical-align:-2px;animation:spin .7s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.actions{display:flex;gap:10px;flex-wrap:wrap}
+    .message{display:none;padding:14px 16px;border-radius:13px;margin-bottom:16px;white-space:pre-wrap;line-height:1.5}.message.show{animation:messageIn .4s var(--ease)}@keyframes messageIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+    .message.ok{display:block;background:var(--success-bg);border:1px solid #9bd3ae;color:#0d4d2c}
+    .message.error{display:block;background:var(--danger-bg);border:1px solid #f0aaa4;color:#7a1d15}
+    .message.loading{display:block;background:var(--warning-bg);border:1px solid #e6cb7a;color:#684a00}
+    .empty{border:1.5px dashed #c3d2dc;border-radius:14px;padding:22px;text-align:center;color:var(--muted);background:#fbfcfd;animation:fadeIn .4s var(--ease)}@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+    .result{margin-top:14px}.result:empty{display:none}.result.result-animate{animation:resultIn .45s var(--ease)}@keyframes resultIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+    .kv{display:grid;grid-template-columns:150px minmax(0,1fr);gap:8px 14px;margin-top:12px}
+    .kv dt{color:var(--muted)}.kv dd{margin:0;font-weight:700;overflow-wrap:anywhere}
+    .status-badge{display:inline-block;padding:5px 10px;border-radius:999px;background:var(--surface-2);font-weight:800;animation:badgePop .45s var(--ease)}@keyframes badgePop{0%{transform:scale(.85);opacity:0}70%{transform:scale(1.06)}100%{transform:scale(1);opacity:1}}
+    .status-badge.completed{background:var(--success-bg);color:var(--success)}
+    .status-badge.failed,.status-badge.rejected{background:var(--danger-bg);color:var(--danger)}
+    .status-badge.unknown{background:var(--warning-bg);color:var(--warning)}
+    pre{background:#102a3a;color:#eaf4f9;padding:15px;border-radius:13px;overflow:auto;white-space:pre-wrap;line-height:1.5}
+    .skeleton{height:14px;border-radius:999px;background:linear-gradient(90deg,#e7edf2,#f5f8fa,#e7edf2);background-size:200% 100%;animation:pulse 1.2s infinite;margin:10px 0}
+    @keyframes pulse{to{background-position:-200% 0}}
+    .future{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:14px}
+    .future div{border:1px solid var(--line);border-radius:14px;padding:15px;background:#fbfcfd}
+    .future strong{display:block;margin-bottom:5px}.future span{color:var(--muted);font-size:13px;line-height:1.45}
+    .features{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-top:14px}
+    .feature{border:1px solid var(--line);border-radius:14px;padding:15px;background:#fbfcfd;transition:transform var(--motion) var(--ease),border-color var(--motion) var(--ease),box-shadow var(--motion) var(--ease)}
+    .feature:hover{transform:translateY(-3px);border-color:#b8d2df;box-shadow:0 12px 24px rgba(20,33,43,.08)}
+    .feature strong{display:block;margin-bottom:5px}.feature span{color:var(--muted);font-size:13px;line-height:1.45}
+    .team-names{margin-top:16px;padding:18px 20px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow);text-align:center}
+    .team-names .eyebrow{margin-bottom:8px}.team-names p{margin:0;color:var(--text);font-weight:750;line-height:1.7}
+    @media(max-width:900px){.app{grid-template-columns:1fr}.sidebar{position:static;height:auto}.nav{display:flex;overflow:auto}.nav-label,.sidebar-note{display:none}.nav a,.nav span{white-space:nowrap}.hero,.grid{grid-template-columns:1fr}.topbar{align-items:flex-start;flex-direction:column}}
+    @media(max-width:560px){.balance-grid{grid-template-columns:1fr}.kv{grid-template-columns:1fr}.kv dd{margin-bottom:6px}.btn{width:100%}}
+    @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}.reveal{opacity:1;transform:none}.card:hover,.btn:hover,.nav a:hover,.nav a.active,.feature:hover,.metric:hover{transform:none}}
+  </style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 64 64" role="img" aria-label="PayLink logo">
+          <rect x="4" y="4" width="56" height="56" rx="16" fill="#0d3d57"/>
+          <path d="M17 18h18a13 13 0 0 1 0 26H28v9H17z" fill="#ffffff"/>
+          <path d="M28 27h7a4 4 0 0 1 0 8h-7z" fill="#0d3d57"/>
+          <circle cx="44" cy="44" r="8" fill="#19a7a0"/>
+          <path d="M40.5 44.2l2.4 2.4 4.8-5" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div><strong>PayLink</strong><small>Demo workspace</small></div>
+    </div>
+    <nav class="nav" aria-label="PayLink sections">
+      <div class="nav-label">Customer</div>
+      <a class="active" href="#overview">Overview</a>
+      <a href="#account">Account</a>
+      <a href="#wallet-actions">Wallet</a>
+      <a href="#pay-bill">Pay a bill</a>
+      <div class="nav-label">Operations</div>
+      <a href="#admin">Admin limits</a>
+      <a href="#features">Features</a>
+      <span class="soon">Agent <span class="pill">Later</span></span>
+      <span class="soon">Support <span class="pill">Later</span></span>
+      <span class="soon">Reports <span class="pill">Later</span></span>
+    </nav>
+    <div class="sidebar-note">This demo is the foundation for the full product. Customer, agent, admin and support areas can grow here without rebuilding the interface.</div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <div class="eyebrow">Bill payment wallet</div>
+        <h1>Pay bills with confidence.</h1>
+        <p class="subtitle">Register, top up your wallet, pay an ElectroCo bill, and see the money move clearly from available to held to completed.</p>
+      </div>
+      <div class="session"><span class="dot" id="sessionDot"></span><span id="sessionStatus">Not logged in</span></div>
+    </header>
+
+    <div id="message" class="message" role="status" aria-live="polite"></div>
+
+    <section class="hero" id="overview">
+      <article class="card wallet">
+        <div class="eyebrow" style="color:#bfe8e4">Wallet balance</div>
+        <h2 id="walletTitle">Login to see your wallet</h2>
+        <p class="muted">Available money can be spent. Held money is reserved while a payment is being processed.</p>
+        <div class="balance-grid">
+          <div class="metric"><span>Available</span><strong id="available">—</strong></div>
+          <div class="metric"><span>Held</span><strong id="held">—</strong></div>
+        </div>
+        <button class="btn secondary" type="button" id="refreshBalance">Refresh balance</button>
+      </article>
+      <article class="card">
+        <h2>Demo flow</h2>
+        <div class="steps">
+          <div class="step"><b>1</b><span>Register a clean customer, then login.</span></div>
+          <div class="step"><b>2</b><span>Top up 500.00 EGP.</span></div>
+          <div class="step"><b>3</b><span>Pay a 200.00 EGP ElectroCo bill.</span></div>
+          <div class="step"><b>4</b><span>Use a reference ending in 0000 to show a failed payment and released hold.</span></div>
+        </div>
+      </article>
+    </section>
+
+    <div class="grid">
+      <section class="card" id="account">
+        <div class="section-head"><div><h2>Create account</h2><p class="hint">Use a new email and national ID for every clean rehearsal.</p></div></div>
+        <form id="registerForm">
+          <label for="fullName">Full name</label><input id="fullName" required value="Demo Customer">
+          <label for="nationalId">National ID</label><input id="nationalId" required inputmode="numeric" placeholder="14 digits">
+          <label for="phoneNumber">Phone number</label><input id="phoneNumber" required value="+201000000002">
+          <label for="registerEmail">Email</label><input id="registerEmail" type="email" required placeholder="demo@example.com">
+          <label for="registerPassword">Password</label><input id="registerPassword" type="password" required minlength="8" value="Demo123456!">
+          <button class="btn" type="submit">Create account</button>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="section-head"><div><h2>Login</h2><p class="hint">The token stays in memory only and is never shown on screen.</p></div></div>
+        <form id="loginForm">
+          <label for="loginEmail">Email</label><input id="loginEmail" type="email" required placeholder="demo@example.com">
+          <label for="loginPassword">Password</label><input id="loginPassword" type="password" required>
+          <div class="actions">
+            <button class="btn" type="submit">Login</button>
+            <button class="btn ghost" type="button" id="adminLogin">Use local demo admin</button>
+            <button class="btn secondary" type="button" id="logout">Logout</button>
+          </div>
+        </form>
+        <div class="result" id="accountResult"><div class="empty">No account activity yet.</div></div>
+      </section>
+
+      <section class="card" id="wallet-actions">
+        <div class="section-head"><div><h2>Top up wallet</h2><p class="hint">Every top-up sends a fresh Idempotency-Key.</p></div></div>
+        <form id="topupForm">
+          <label for="topupAmount">Amount (EGP)</label><input id="topupAmount" required inputmode="decimal" value="500.00">
+          <label for="topupMethod">Method</label>
+          <select id="topupMethod"><option value="card">Card</option><option value="agent_cash">Agent cash</option></select>
+          <button class="btn" type="submit">Top up</button>
+        </form>
+        <div class="result" id="topupResult"><div class="empty">Top-up result will appear here.</div></div>
+      </section>
+
+      <section class="card" id="pay-bill">
+        <div class="section-head"><div><h2>Pay ElectroCo bill</h2><p class="hint">For the failed scene, use a reference ending in <strong>0000</strong>.</p></div></div>
+        <form id="paymentForm">
+          <label for="billReference">Bill reference</label><input id="billReference" required value="123456789">
+          <label for="paymentAmount">Amount (EGP)</label><input id="paymentAmount" required inputmode="decimal" value="200.00">
+          <button class="btn" type="submit">Pay bill</button>
+        </form>
+        <div class="result" id="paymentResult"><div class="empty">Payment result will appear here.</div></div>
+      </section>
+
+      <section class="card" id="admin">
+        <div class="section-head"><div><h2>Admin limits</h2><p class="hint">Login as admin, then load the current transaction limits.</p></div></div>
+        <button class="btn" type="button" id="loadLimits">Load limits</button>
+        <div class="result" id="limitsResult"><div class="empty">Limits have not been loaded yet.</div></div>
+      </section>
+
+      <section class="card" id="features">
+        <div class="section-head"><div><h2>What PayLink does</h2><p class="hint">One wallet for bill payments, with clear money movement and operations tools behind it.</p></div></div>
+        <div class="features">
+          <div class="feature"><strong>Wallet</strong><span>Top up and track available and held money separately.</span></div>
+          <div class="feature"><strong>Bill payments</strong><span>Pay ElectroCo, AquaCo and TopUpNet bills through one flow.</span></div>
+          <div class="feature"><strong>Fees</strong><span>Clear service fees and agent commission on completed payments.</span></div>
+          <div class="feature"><strong>Notifications</strong><span>Email and SMS updates when a payment is settled.</span></div>
+          <div class="feature"><strong>Refunds</strong><span>Failed payments release the hold, and approved refunds return the bill amount.</span></div>
+          <div class="feature"><strong>Reconciliation</strong><span>Settlement files are matched and unknown payments are resolved safely.</span></div>
+          <div class="feature"><strong>Limits</strong><span>Admins can update transaction limits without redeploying.</span></div>
+          <div class="feature"><strong>Admin totals</strong><span>Daily payments, fees, commissions and failures per biller.</span></div>
+          <div class="feature"><strong>Audit and ledger</strong><span>Every money movement is recorded in the ledger and audit log.</span></div>
+        </div>
+      </section>
+    </div>
+    <footer class="team-names reveal">
+      <div class="eyebrow">Produced by</div>
+      <p>Karim Omar Shawky Mahmoud &middot; Amal Hamdy Khedr Mohammed &middot; Omar Ragab &middot; Nada Nabil</p>
+    </footer>
+  </main>
+</div>
+
+<script>
+  const state = { token: null, user: null };
+  const $ = (selector) => document.querySelector(selector);
+  const message = $('#message');
+
+  function showMessage(text, type = 'ok') {
+    message.textContent = text;
+    message.className = `message ${type}`;
+    void message.offsetWidth;
+    message.classList.add('show');
+  }
+
+  function setLoading(button, loading, label) {
+    if (!button) return;
+    button.disabled = loading;
+    button.classList.toggle('is-loading', loading);
+    if (loading) {
+      button.dataset.label = button.textContent;
+      button.textContent = label || 'Working...';
+    } else if (button.dataset.label) {
+      button.textContent = button.dataset.label;
+      delete button.dataset.label;
+    }
+  }
+
+  function loadingBlock(target) {
+    if (target) target.innerHTML = '<div class="skeleton"></div><div class="skeleton" style="width:72%"></div><div class="skeleton" style="width:48%"></div>';
+  }
+
+  function emptyBlock(target, text) {
+    if (target) target.innerHTML = `<div class="empty">${text}</div>`;
+  }
+
+  function details(target, rows) {
+    if (!target) return;
+    target.innerHTML = `<dl class="kv">${rows.map(([key, value]) => `<dt>${key}</dt><dd>${value ?? '—'}</dd>`).join('')}</dl>`;
+    target.classList.remove('result-animate');
+    void target.offsetWidth;
+    target.classList.add('result-animate');
+  }
+
+  function newIdempotencyKey() {
+    return crypto.randomUUID ? crypto.randomUUID() : `demo-${Date.now()}-${Math.random()}`;
+  }
+
+  async function api(path, options = {}) {
+    const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+    if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    let response;
+    try {
+      response = await fetch(path, { ...options, headers });
+    } catch {
+      throw new Error('Cannot reach the PayLink API. Check that Docker Compose is running.');
+    }
+    const text = await response.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = { message: text }; }
+    if (!response.ok) {
+      const detail = data?.message || data?.error || `Request failed (${response.status})`;
+      throw new Error(Array.isArray(detail) ? detail.join(', ') : detail);
+    }
+    return data;
+  }
+
+  function setMoneyValue(element, value) {
+    const next = `${value} EGP`;
+    if (element.textContent === next) return;
+    element.textContent = next;
+    element.classList.remove('value-updated');
+    void element.offsetWidth;
+    element.classList.add('value-updated');
+  }
+
+  function updateBalance(balance) {
+    if (!balance) return;
+    setMoneyValue($('#available'), balance.available);
+    setMoneyValue($('#held'), balance.held);
+  }
+
+  async function refreshBalance() {
+    if (!state.user) throw new Error('Login first.');
+    const data = await api(`/wallets/${state.user.id}/balance`);
+    updateBalance(data.balance);
+    return data;
+  }
+
+  async function run(button, label, action, target) {
+    setLoading(button, true, label);
+    showMessage(label, 'loading');
+    loadingBlock(target);
+    try {
+      const result = await action();
+      showMessage('Done successfully.', 'ok');
+      return result;
+    } catch (error) {
+      showMessage(error.message || 'Something went wrong.', 'error');
+      emptyBlock(target, 'Nothing to show because the request failed.');
+      throw error;
+    } finally {
+      setLoading(button, false);
+    }
+  }
+
+  document.querySelectorAll('.topbar, .hero > *, .grid > .card').forEach((element, index) => {
+    element.classList.add('reveal');
+    element.style.setProperty('--delay', `${Math.min(index, 8) * 0.05}s`);
+  });
+  const revealObserver = 'IntersectionObserver' in window
+    ? new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('in-view');
+            revealObserver.unobserve(entry.target);
+          }
+        });
+      }, { threshold: 0.12 })
+    : null;
+  document.querySelectorAll('.reveal').forEach((element) => {
+    if (revealObserver) revealObserver.observe(element);
+    else element.classList.add('in-view');
+  });
+  document.querySelectorAll('.nav a').forEach((link) => {
+    link.addEventListener('click', () => {
+      document.querySelectorAll('.nav a').forEach((item) => item.classList.remove('active'));
+      link.classList.add('active');
+    });
+  });
+
+  $('#registerForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const email = $('#registerEmail').value.trim();
+    const password = $('#registerPassword').value;
+    try {
+      const data = await run(event.submitter, 'Creating account...', () => api('/users/register', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': newIdempotencyKey() },
+        body: JSON.stringify({
+          fullName: $('#fullName').value.trim(),
+          nationalId: $('#nationalId').value.trim(),
+          phoneNumber: $('#phoneNumber').value.trim(),
+          email,
+          password,
+          role: 'customer'
+        })
+      }), $('#accountResult'));
+      $('#loginEmail').value = email;
+      $('#loginPassword').value = password;
+      details($('#accountResult'), [['Account', data.email || email], ['Role', data.role || 'customer'], ['Next step', 'Press Login']]);
+      showMessage('Account created. Now press Login.', 'ok');
+    } catch {}
+  });
+
+  async function login(email, password, button) {
+    const data = await run(button, 'Logging in...', () => api('/users/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password })
+    }), $('#accountResult'));
+    state.token = data.accessToken || data.token;
+    state.user = data.user;
+    if (!state.token || !state.user?.id) throw new Error('Login response did not include a token and user.');
+    $('#sessionStatus').textContent = `${state.user.fullName || state.user.email} (${state.user.role})`;
+    $('#sessionDot').classList.add('on');
+    $('#walletTitle').textContent = `${state.user.fullName || 'Your'} wallet`;
+    details($('#accountResult'), [['Logged in as', state.user.email], ['Role', state.user.role], ['Verification', state.user.verificationLevel || '—']]);
+    await refreshBalance();
+  }
+
+  $('#loginForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try { await login($('#loginEmail').value.trim(), $('#loginPassword').value, event.submitter); } catch {}
+  });
+
+  $('#adminLogin').addEventListener('click', async (event) => {
+    $('#loginEmail').value = 'admin@paylink.local';
+    $('#loginPassword').value = 'Admin123456!';
+    try { await login('admin@paylink.local', 'Admin123456!', event.currentTarget); } catch {}
+  });
+
+  $('#logout').addEventListener('click', () => {
+    state.token = null;
+    state.user = null;
+    $('#sessionStatus').textContent = 'Not logged in';
+    $('#sessionDot').classList.remove('on');
+    $('#walletTitle').textContent = 'Login to see your wallet';
+    $('#available').textContent = '—';
+    $('#held').textContent = '—';
+    emptyBlock($('#accountResult'), 'Logged out.');
+    showMessage('Logged out.', 'ok');
+  });
+
+  $('#refreshBalance').addEventListener('click', async (event) => {
+    try { await run(event.currentTarget, 'Loading balance...', refreshBalance); } catch {}
+  });
+
+  $('#topupForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      const data = await run(event.submitter, 'Topping up...', async () => {
+        if (!state.user) throw new Error('Login first.');
+        return api(`/wallets/${state.user.id}/topup`, {
+          method: 'POST',
+          headers: { 'Idempotency-Key': newIdempotencyKey() },
+          body: JSON.stringify({ amount: $('#topupAmount').value.trim(), method: $('#topupMethod').value })
+        });
+      }, $('#topupResult'));
+      updateBalance(data.balance);
+      details($('#topupResult'), [['Top-up', `${data.amount} EGP`], ['Method', data.method], ['Available', `${data.balance.available} EGP`], ['Held', `${data.balance.held} EGP`]]);
+    } catch {}
+  });
+
+  $('#paymentForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      const data = await run(event.submitter, 'Paying bill...', async () => {
+        if (!state.user) throw new Error('Login first.');
+        return api('/payments', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': newIdempotencyKey() },
+          body: JSON.stringify({
+            billerCode: 'electroco',
+            serviceCode: 'electricity',
+            billReference: $('#billReference').value.trim(),
+            amount: $('#paymentAmount').value.trim()
+          })
+        });
+      }, $('#paymentResult'));
+      if (data.balance) updateBalance(data.balance);
+      else await refreshBalance();
+      details($('#paymentResult'), [
+        ['Status', `<span class="status-badge ${data.status}">${data.status}</span>`],
+        ['Reference', data.reference],
+        ['Bill amount', `${data.amount} EGP`],
+        ['Fee', `${data.feeAmount} EGP`],
+        ['Total', `${data.totalAmount} EGP`],
+        ['Failure reason', data.failureReason || '—']
+      ]);
+      showMessage(`Payment status: ${data.status}`, data.status === 'rejected' ? 'error' : 'ok');
+    } catch {}
+  });
+
+  $('#loadLimits').addEventListener('click', async (event) => {
+    try {
+      const data = await run(event.currentTarget, 'Loading limits...', async () => {
+        if (!state.user) throw new Error('Login as admin first.');
+        return api('/limits');
+      }, $('#limitsResult'));
+      details($('#limitsResult'), [
+        ['Minimum', `${data.minAmount} EGP`],
+        ['Maximum', `${data.maxAmount} EGP`],
+        ['Basic daily', `${data.basicDailyLimit} EGP`],
+        ['Verified daily', `${data.verifiedDailyLimit} EGP`],
+        ['Updated', data.updatedAt || '—']
+      ]);
+    } catch {}
+  });
+</script>
+</body>
+</html>

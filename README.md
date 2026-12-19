@@ -31,8 +31,9 @@ on <http://localhost:3000> with PostgreSQL, Redis and the three mock
 billers (ElectroCo, AquaCo, TopUpNet). The Compose file inside `api/`
 starts only the API, PostgreSQL and Redis, without the mock billers.
 On startup, before the API opens its port, it applies any pending SQL
-migrations in numeric filename order (`001` through `012`, including
-`011` notification dedupe and `012` reconciliation events) and checks
+migrations in numeric filename order (`001` through `013`, including
+`011` notification dedupe, `012` reconciliation events and `013`
+dynamic transaction limits) and checks
 the idempotent seed (biller catalog, services/input fields, and
 default fee rules). Applied migrations are recorded with checksums in
 `schema_migrations`; an existing manually migrated database is
@@ -40,6 +41,26 @@ baselined instead of being recreated, and a failed migration stops
 startup with a clear error. Future numbered migrations are discovered
 automatically. No manual migration or seed step is needed on a fresh
 database.
+
+Open the demo frontend at <http://localhost:3000/demo>. It can
+register and log in a customer, top up the wallet, pay an ElectroCo
+electricity bill, show available/held balance and the payment result,
+and load transaction limits after logging in as the local demo admin.
+It is served by the API on the same origin, so the two-command startup
+above is unchanged and no CORS setup is needed. The interface uses a
+small design system and section layout (customer, wallet, bill payment,
+admin, plus agent/support/report placeholders) so it can grow into the
+full product after the demo video without rebuilding the page.
+
+The real frontend lives in `web/` (React + TypeScript + Vite, English
+only). The same two-command startup builds and serves it at
+<http://localhost:8080>; its nginx proxies `/api` to the API service,
+so no CORS setup is needed. It covers customer wallet/top-up/ledger,
+biller catalog with fee preview before paying, payment lookup and
+refunds, notifications, and role-gated agent, support, admin and
+reports screens, with **Produced by** team names only. For frontend
+development instead: `cd web && npm install && npm run dev`, then open
+<http://localhost:5173> (Vite proxies `/api` to `http://localhost:3000`).
 
 Optional check that it is alive:
 
@@ -90,7 +111,7 @@ without it they are skipped.
 | `user` | Register (creates an empty wallet atomically), login (JWT), upgrade, block/unblock |
 | `wallet` | Top-up by card / agent cash, owner-only, mandatory `Idempotency-Key` |
 | `ledger` | Signed entries, available/held buckets, balance and history derived from entries |
-| `payments` | State-pattern life cycle, hold → biller call → charge/release, Unknown recovery with re-query at 1/5/15 minutes, FR-18 limits from config, retry command for payment status queries |
+| `payments` | State-pattern life cycle, hold → biller call → charge/release, Unknown recovery with re-query at 1/5/15 minutes, FR-18/FR-24 dynamic limits, retry command for payment status queries |
 | `fee` | Fee calculation endpoint (`POST /fees/calculate`), fee rules and promotions, and agent commission calculation (40% of the fee). The payment flow calls this calculator, and commission is credited to the agent's wallet when an agent-assisted payment completes (FR-17) |
 | `biller` + `biller_integration` | Biller catalog, bill inquiry (FR-8), TopUpNet callback (FR-14), and the ElectroCo/AquaCo/TopUpNet adapters that execute payments and re-query Unknown ones |
 | `notification` | SMS/push/email notifications for settled payments (FR-22/FR-23), subscribed to payment-settled events |
@@ -123,7 +144,9 @@ without it they are skipped.
   Africa/Cairo; absence from today's or an unattested file is only
   flagged. Amount/biller mismatches and Hard Case 7 stay flagged
   for support.
-- **Limits, biller timeout, and retry delays** live in environment config
+- **Transaction limits** are stored in the database and can be updated by
+  an admin through `PATCH /limits` without redeploying (FR-24). Biller
+  timeout and retry delays live in environment config
   (see `api/.env.example`), not in code.
 - **Service codes** for the fee module are the seeded fee-rule types:
   `electricity` and `water` (fixed 2.50 EGP), `mobile_topup` (1.5%,

@@ -12,4 +12,11 @@ describe('GET /health', () => {
     const res = await request(createApp()).get('/');
     expect(res.status).toBe(200);
   });
+
+  it('serves the demo frontend', async () => {
+    const res = await request(createApp()).get('/demo/');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('PayLink Demo');
+    expect(res.text).toContain('Pay ElectroCo bill');
+  });
 });

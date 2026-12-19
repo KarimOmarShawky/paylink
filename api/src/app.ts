@@ -1,4 +1,5 @@
 import express from 'express';
+import path from 'path';
 import { generateCorrelationId } from './lib/correlation/correlationID';
 import { AppError } from './lib/error/error';
 import { globalErrorHandler } from './lib/error/error.handler';
@@ -18,6 +19,10 @@ export function createApp() {
   app.get('/health', (_req, res) => {
     res.json({ status: 'ok' });
   });
+
+  // Same-origin demo frontend for manual testing and the demo video.
+  // It uses the API routes below, so no CORS setup is needed.
+  app.use('/demo', express.static(path.resolve(process.cwd(), 'demo')));
 
   app.use(router);
 
