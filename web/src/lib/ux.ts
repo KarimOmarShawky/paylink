@@ -87,12 +87,30 @@ const catalogText = (value: unknown) => typeof value === 'string' ? value.trim()
  * fee-rule key in `service_type`. Read that shape first (preferring an active
  * service), then fall back to flat shapes used by older catalog responses.
  */
-export const catalogServiceCode = (row: CatalogRecord): string => {
+export const catalogServiceCodes = (row: CatalogRecord): string[] => {
   const services = Array.isArray(row.services) ? row.services as CatalogRecord[] : [];
   const ordered = [...services].sort((a, b) => Number(b.is_active === true || b.isActive === true) - Number(a.is_active === true || a.isActive === true));
-  for (const service of ordered) {
-    const code = catalogText(service.service_type ?? service.serviceType ?? service.serviceCode ?? service.code);
-    if (code) return code;
-  }
-  return catalogText(row.serviceCode ?? row.serviceType ?? row.defaultServiceCode);
+  const codes = ordered
+    .map((service) => catalogText(service.service_type ?? service.serviceType ?? service.serviceCode ?? service.code))
+    .filter(Boolean);
+  if (codes.length) return [...new Set(codes)];
+  const flat = catalogText(row.serviceCode ?? row.serviceType ?? row.defaultServiceCode);
+  return flat ? [flat] : [];
 };
+
+export const catalogServiceCode = (row: CatalogRecord): string => catalogServiceCodes(row)[0] ?? '';
+
+export const catalogBillerCode = (row: CatalogRecord): string =>
+  catalogText(row.code ?? row.billerCode).toLowerCase();
+
+/**
+ * A biller and its fee-rule service are one selection. Returning both together
+ * prevents stale pairs such as AQUACO + electricity after switching billers.
+ */
+export const catalogSelection = (row: CatalogRecord): { billerCode: string; serviceCode: string } => ({
+  billerCode: catalogBillerCode(row),
+  serviceCode: catalogServiceCode(row),
+});
+
+export const catalogRowForBiller = (rows: CatalogRecord[], billerCode: string): CatalogRecord | undefined =>
+  rows.find((row) => catalogBillerCode(row) === billerCode.trim().toLowerCase());

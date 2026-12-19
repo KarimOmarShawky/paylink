@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canExecutePayment, catalogServiceCode, navGroupsForRole, nextBestAction, paymentFingerprint, primaryNavForRole } from './ux';
+import { canExecutePayment, catalogRowForBiller, catalogSelection, catalogServiceCode, navGroupsForRole, nextBestAction, paymentFingerprint, primaryNavForRole } from './ux';
 
 describe('information architecture', () => {
   it('keeps customer navigation to money tasks only', () => {
@@ -41,5 +41,17 @@ describe('biller catalog service mapping', () => {
   it('prefers an active nested service and still accepts flat catalog rows', () => {
     expect(catalogServiceCode({ services: [{ service_type: 'old', is_active: false }, { service_type: 'electricity', is_active: true }] })).toBe('electricity');
     expect(catalogServiceCode({ serviceType: 'water' })).toBe('water');
+  });
+
+  it('selects biller and service together so switching cannot keep electricity', () => {
+    const catalog = [
+      { code: 'AQUACO', services: [{ service_type: 'water', is_active: true }] },
+      { code: 'ELECTROCO', services: [{ service_type: 'electricity', is_active: true }] },
+      { code: 'TOPUPNET', services: [{ service_type: 'mobile_topup', is_active: true }] },
+    ];
+    expect(catalogSelection(catalog[0])).toEqual({ billerCode: 'aquaco', serviceCode: 'water' });
+    expect(catalogSelection(catalog[2])).toEqual({ billerCode: 'topupnet', serviceCode: 'mobile_topup' });
+    expect(catalogRowForBiller(catalog, 'AQUACO')).toBe(catalog[0]);
+    expect(catalogRowForBiller(catalog, 'topupnet')).toBe(catalog[2]);
   });
 });

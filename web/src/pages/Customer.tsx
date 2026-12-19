@@ -1,10 +1,10 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Badge, Card, ConfirmDialog, Field, PageHead, Skeleton, State, Stepper, Tabs, type ConfirmRequest } from '../components/ui';
 import { asArray, dateTime, isMoney, money, text } from '../lib/format';
 import type { JsonRecord, LedgerEntry, Payment } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
-import { canExecutePayment, catalogServiceCode, nextBestAction, paymentFingerprint } from '../lib/ux';
+import { canExecutePayment, catalogBillerCode, catalogRowForBiller, catalogSelection, catalogServiceCode, catalogServiceCodes, nextBestAction, paymentFingerprint } from '../lib/ux';
 import { api } from '../services/api';
 import { useAuth } from '../services/auth';
 
@@ -211,7 +211,7 @@ const catalogItems = (value: unknown): JsonRecord[] => {
   return asArray<JsonRecord>(record?.billers ?? record?.catalog ?? record?.items);
 };
 
-const billerCode = (row: JsonRecord) => text(row.code ?? row.billerCode, '');
+const billerCode = (row: JsonRecord) => catalogBillerCode(row);
 const billerName = (row: JsonRecord) => text(row.name ?? row.code ?? row.billerCode, 'Biller');
 const serviceCode = (row: JsonRecord) => catalogServiceCode(row);
 
@@ -228,16 +228,28 @@ export function PayBill({ agentMode = false }: { agentMode?: boolean }) {
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
 
   const billers = useMemo(() => catalogItems(catalog.data), [catalog.data]);
-  const serviceOptions = useMemo(() => {
-    const options = new Map<string, string>();
-    for (const row of billers) {
-      const code = serviceCode(row);
-      if (code) options.set(code, `${billerName(row)} · ${code}`);
+  const selectedBiller = useMemo(() => catalogRowForBiller(billers, form.billerCode), [billers, form.billerCode]);
+  const selectedServices = useMemo(() => selectedBiller ? catalogServiceCodes(selectedBiller) : [], [selectedBiller]);
+  const serviceOptions = useMemo(() => selectedServices.map((value) => ({
+    value,
+    label: `${selectedBiller ? billerName(selectedBiller) : form.billerCode} · ${value}`,
+  })), [form.billerCode, selectedBiller, selectedServices]);
+  // Never send a stale biller/service pair: if the catalog knows this biller,
+  // its service wins over whatever an older form state still contains.
+  const effectiveForm = useMemo(() => selectedBiller ? {
+    ...form,
+    billerCode: catalogBillerCode(selectedBiller),
+    serviceCode: selectedServices.includes(form.serviceCode) ? form.serviceCode : (selectedServices[0] ?? form.serviceCode),
+  } : form, [form, selectedBiller, selectedServices]);
+
+  useEffect(() => {
+    if (selectedBiller && (form.billerCode !== effectiveForm.billerCode || form.serviceCode !== effectiveForm.serviceCode)) {
+      setForm(effectiveForm);
     }
-    return [...options].map(([value, label]) => ({ value, label }));
-  }, [billers]);
-  const fingerprint = paymentFingerprint(form);
-  const valid = Boolean(isMoney(form.amount) && form.billerCode.trim() && form.serviceCode.trim() && form.billReference.trim());
+  }, [effectiveForm, form.billerCode, form.serviceCode, selectedBiller]);
+
+  const fingerprint = paymentFingerprint(effectiveForm);
+  const valid = Boolean(isMoney(effectiveForm.amount) && effectiveForm.billerCode.trim() && effectiveForm.serviceCode.trim() && effectiveForm.billReference.trim());
   const previewCurrent = previewFingerprint === fingerprint;
   const total = Number(preview?.totalAmount ?? preview?.total ?? Number(form.amount || 0) + Number(preview?.feeAmount ?? preview?.fee ?? 0));
   const available = Number(balance.data?.balance.available ?? 0);
@@ -245,6 +257,15 @@ export function PayBill({ agentMode = false }: { agentMode?: boolean }) {
   const step = result ? 2 : previewCurrent ? 1 : 0;
 
   const update = (key: keyof typeof form, value: string) => {
+    if (key === 'billerCode') {
+      const row = catalogRowForBiller(billers, value);
+      if (row) {
+        setForm({ ...form, ...catalogSelection(row) });
+        setResult(null);
+        setError('');
+        return;
+      }
+    }
     setForm({ ...form, [key]: value });
     setResult(null);
     setError('');
@@ -252,9 +273,12 @@ export function PayBill({ agentMode = false }: { agentMode?: boolean }) {
   const set = (key: keyof typeof form) => (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => update(key, event.target.value);
 
   const chooseBiller = (row: JsonRecord) => {
-    const code = billerCode(row);
-    const service = serviceCode(row);
-    setForm({ ...form, billerCode: code || form.billerCode, serviceCode: service || form.serviceCode });
+    const selection = catalogSelection(row);
+    setForm({
+      ...form,
+      billerCode: selection.billerCode || form.billerCode,
+      serviceCode: selection.serviceCode || form.serviceCode,
+    });
     setResult(null);
     setError('');
   };
@@ -268,8 +292,8 @@ export function PayBill({ agentMode = false }: { agentMode?: boolean }) {
     setBusy('check');
     try {
       const [inquiry, fee] = await Promise.allSettled([
-        api.inquiry(form),
-        api.calculateFee({ serviceType: form.serviceCode, billerCode: form.billerCode, amount: form.amount, isAgentAssisted: agentMode }),
+        api.inquiry(effectiveForm),
+        api.calculateFee({ serviceType: effectiveForm.serviceCode, billerCode: effectiveForm.billerCode, amount: effectiveForm.amount, isAgentAssisted: agentMode }),
       ]);
       if (fee.status === 'rejected') throw fee.reason;
       setPreview({
@@ -293,7 +317,7 @@ export function PayBill({ agentMode = false }: { agentMode?: boolean }) {
     setBusy('pay');
     setError('');
     try {
-      const payment = await api.pay(form);
+      const payment = await api.pay(effectiveForm);
       setResult(payment);
       setConfirm(null);
       await balance.reload();
@@ -322,9 +346,9 @@ export function PayBill({ agentMode = false }: { agentMode?: boolean }) {
         <>
           <p>PayLink will hold the total first, call the biller, then charge once or release the hold.</p>
           <dl className="details">
-            <div><dt>Biller</dt><dd>{form.billerCode} · {form.serviceCode}</dd></div>
-            <div><dt>Bill reference</dt><dd>{form.billReference}</dd></div>
-            <div><dt>Bill amount</dt><dd>{money(form.amount)}</dd></div>
+            <div><dt>Biller</dt><dd>{effectiveForm.billerCode} · {effectiveForm.serviceCode}</dd></div>
+            <div><dt>Bill reference</dt><dd>{effectiveForm.billReference}</dd></div>
+            <div><dt>Bill amount</dt><dd>{money(effectiveForm.amount)}</dd></div>
             <div><dt>Fee</dt><dd>{money(preview?.feeAmount ?? preview?.fee)}</dd></div>
             <div><dt>Total held</dt><dd>{money(total)}</dd></div>
             {agentMode && <div><dt>Commission if completed</dt><dd>{money(preview?.commissionAmount)}</dd></div>}
@@ -367,7 +391,7 @@ export function PayBill({ agentMode = false }: { agentMode?: boolean }) {
                   return (
                     <button key={`${code}-${index}`} type="button" className={selected ? 'biller-card active' : 'biller-card'} aria-pressed={selected} onClick={() => chooseBiller(row)}>
                       <strong>{billerName(row)}</strong>
-                      <span>{code || 'Code unavailable'}{serviceCode(row) ? ` · ${serviceCode(row)}` : ''}</span>
+                      <span>{text(row.code ?? row.billerCode, '') || 'Code unavailable'}{serviceCode(row) ? ` · ${serviceCode(row)}` : ''}</span>
                     </button>
                   );
                 })}
