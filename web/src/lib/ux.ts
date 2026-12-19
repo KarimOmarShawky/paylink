@@ -114,3 +114,24 @@ export const catalogSelection = (row: CatalogRecord): { billerCode: string; serv
 
 export const catalogRowForBiller = (rows: CatalogRecord[], billerCode: string): CatalogRecord | undefined =>
   rows.find((row) => catalogBillerCode(row) === billerCode.trim().toLowerCase());
+
+export type NotificationFilter = 'all' | 'delivered' | 'pending' | 'failed';
+
+/**
+ * Backend notification statuses are pending | sent | failed | undelivered.
+ * The UI calls a successfully dispatched notification "Delivered", so `sent`
+ * must match that filter instead of looking for a literal `delivered` status.
+ */
+export const notificationFilterMatches = (status: unknown, filter: NotificationFilter): boolean => {
+  if (filter === 'all') return true;
+  const normalized = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  if (filter === 'delivered') return normalized === 'sent' || normalized === 'delivered';
+  if (filter === 'failed') return normalized === 'failed' || normalized === 'undelivered';
+  return normalized === filter;
+};
+
+export const notificationStatusLabel = (status: unknown): string => {
+  const normalized = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  if (normalized === 'sent') return 'delivered';
+  return normalized;
+};

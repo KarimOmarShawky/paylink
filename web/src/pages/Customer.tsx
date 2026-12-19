@@ -4,7 +4,7 @@ import { Badge, Card, ConfirmDialog, Field, PageHead, Skeleton, State, Stepper, 
 import { asArray, dateTime, isMoney, money, text } from '../lib/format';
 import type { JsonRecord, LedgerEntry, Payment } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
-import { canExecutePayment, catalogBillerCode, catalogRowForBiller, catalogSelection, catalogServiceCode, catalogServiceCodes, nextBestAction, paymentFingerprint } from '../lib/ux';
+import { canExecutePayment, catalogBillerCode, catalogRowForBiller, catalogSelection, catalogServiceCode, catalogServiceCodes, nextBestAction, notificationFilterMatches, notificationStatusLabel, paymentFingerprint, type NotificationFilter } from '../lib/ux';
 import { api } from '../services/api';
 import { useAuth } from '../services/auth';
 
@@ -644,16 +644,14 @@ export function Activity() {
   );
 }
 
-type NotificationFilter = 'all' | 'delivered' | 'pending' | 'failed';
-
 export function Notifications() {
   const { user } = useAuth();
   const notifications = useAsync(() => api.notifications(user!.id), [user?.id]);
   const [filter, setFilter] = useState<NotificationFilter>('all');
   const rows = asArray<JsonRecord>(notifications.data);
   const statusOf = (row: JsonRecord) => text(row.status ?? row.deliveryStatus, '').toLowerCase();
-  const visible = rows.filter((row) => filter === 'all' || statusOf(row).includes(filter));
-  const count = (value: NotificationFilter) => value === 'all' ? rows.length : rows.filter((row) => statusOf(row).includes(value)).length;
+  const visible = rows.filter((row) => notificationFilterMatches(statusOf(row), filter));
+  const count = (value: NotificationFilter) => rows.filter((row) => notificationFilterMatches(statusOf(row), value)).length;
 
   return (
     <>
@@ -683,11 +681,11 @@ export function Notifications() {
             {visible.map((row, index) => (
               <li key={text(row.id, String(index))}>
                 <span>
-                  <strong>{text(row.title ?? row.type ?? row.channel, 'Notification')}</strong>
+                  <strong>{text(row.subject ?? row.title ?? row.eventType ?? row.type ?? row.channel, 'Notification')}</strong>
                   <small>{text(row.message ?? row.body ?? row.channel ?? 'PayLink update')}</small>
                 </span>
                 <span className="record-meta">
-                  {statusOf(row) && <Badge value={statusOf(row)} />}
+                  {statusOf(row) && <Badge value={notificationStatusLabel(statusOf(row))} />}
                   <small>{dateTime(text(row.createdAt, ''))}</small>
                 </span>
               </li>

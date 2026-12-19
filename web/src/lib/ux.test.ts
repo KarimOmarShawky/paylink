@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canExecutePayment, catalogRowForBiller, catalogSelection, catalogServiceCode, navGroupsForRole, nextBestAction, paymentFingerprint, primaryNavForRole } from './ux';
+import { canExecutePayment, catalogRowForBiller, catalogSelection, catalogServiceCode, navGroupsForRole, nextBestAction, notificationFilterMatches, notificationStatusLabel, paymentFingerprint, primaryNavForRole } from './ux';
 
 describe('information architecture', () => {
   it('keeps customer navigation to money tasks only', () => {
@@ -53,5 +53,21 @@ describe('biller catalog service mapping', () => {
     expect(catalogSelection(catalog[2])).toEqual({ billerCode: 'topupnet', serviceCode: 'mobile_topup' });
     expect(catalogRowForBiller(catalog, 'AQUACO')).toBe(catalog[0]);
     expect(catalogRowForBiller(catalog, 'topupnet')).toBe(catalog[2]);
+  });
+});
+
+
+describe('notification status mapping', () => {
+  it('shows backend sent notifications under Delivered', () => {
+    expect(notificationFilterMatches('sent', 'delivered')).toBe(true);
+    expect(notificationFilterMatches('delivered', 'delivered')).toBe(true);
+    expect(notificationStatusLabel('sent')).toBe('delivered');
+  });
+
+  it('groups failed and undelivered notifications under Failed', () => {
+    expect(notificationFilterMatches('failed', 'failed')).toBe(true);
+    expect(notificationFilterMatches('undelivered', 'failed')).toBe(true);
+    expect(notificationFilterMatches('pending', 'pending')).toBe(true);
+    expect(notificationFilterMatches('sent', 'all')).toBe(true);
   });
 });
