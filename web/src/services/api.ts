@@ -32,7 +32,7 @@ const patch = <T>(path: string, body: unknown, idempotent = false) => request<T>
 export const api = {
   health: () => request<{ status: string }>('/health'),
   register: (body: JsonRecord) => post<User>('/users/register', body, true),
-  login: (email: string, password: string) => post<{ token: string; user: User }>('/users/login', { email, password }),
+  login: (email: string, password: string) => post<{ accessToken: string; user: User }>('/users/login', { email, password }),
   balance: (userId: string) => request<{ balance: Balance }>(`/wallets/${userId}/balance`),
   history: (userId: string, limit = 50) => request<LedgerEntry[]>(`/wallets/${userId}/history?limit=${limit}`),
   topup: (userId: string, amount: string, method: string) => post<{ balance: Balance }>(`/wallets/${userId}/topup`, { amount, method }, true),

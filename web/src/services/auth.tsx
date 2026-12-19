@@ -12,7 +12,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     user,
     login: async (email, password) => {
       const result = await api.login(email, password);
-      setToken(result.token); setUser(result.user); sessionStorage.setItem('paylink.user', JSON.stringify(result.user));
+      setToken(result.accessToken); setUser(result.user); sessionStorage.setItem('paylink.user', JSON.stringify(result.user));
       return result.user;
     },
     register: async (body) => { await api.register(body); },
