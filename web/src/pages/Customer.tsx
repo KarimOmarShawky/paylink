@@ -4,7 +4,7 @@ import { Badge, Card, ConfirmDialog, Field, PageHead, Skeleton, State, Stepper, 
 import { asArray, dateTime, isMoney, money, text } from '../lib/format';
 import type { JsonRecord, LedgerEntry, Payment } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
-import { canExecutePayment, nextBestAction, paymentFingerprint } from '../lib/ux';
+import { canExecutePayment, catalogServiceCode, nextBestAction, paymentFingerprint } from '../lib/ux';
 import { api } from '../services/api';
 import { useAuth } from '../services/auth';
 
@@ -213,7 +213,7 @@ const catalogItems = (value: unknown): JsonRecord[] => {
 
 const billerCode = (row: JsonRecord) => text(row.code ?? row.billerCode, '');
 const billerName = (row: JsonRecord) => text(row.name ?? row.code ?? row.billerCode, 'Biller');
-const serviceCode = (row: JsonRecord) => text(row.serviceCode ?? row.serviceType ?? row.defaultServiceCode, '');
+const serviceCode = (row: JsonRecord) => catalogServiceCode(row);
 
 export function PayBill({ agentMode = false }: { agentMode?: boolean }) {
   const { user } = useAuth();
@@ -228,6 +228,14 @@ export function PayBill({ agentMode = false }: { agentMode?: boolean }) {
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
 
   const billers = useMemo(() => catalogItems(catalog.data), [catalog.data]);
+  const serviceOptions = useMemo(() => {
+    const options = new Map<string, string>();
+    for (const row of billers) {
+      const code = serviceCode(row);
+      if (code) options.set(code, `${billerName(row)} · ${code}`);
+    }
+    return [...options].map(([value, label]) => ({ value, label }));
+  }, [billers]);
   const fingerprint = paymentFingerprint(form);
   const valid = Boolean(isMoney(form.amount) && form.billerCode.trim() && form.serviceCode.trim() && form.billReference.trim());
   const previewCurrent = previewFingerprint === fingerprint;
@@ -375,8 +383,14 @@ export function PayBill({ agentMode = false }: { agentMode?: boolean }) {
                 <datalist id="billers">
                   {billers.map((row, index) => <option key={index} value={billerCode(row)}>{billerName(row)}</option>)}
                 </datalist>
-                <Field label="Service code" required hint="Example: electricity, water, mobile top-up.">
-                  <input required value={form.serviceCode} onChange={set('serviceCode')} autoComplete="off" />
+                <Field label="Service code" required hint="Set from the selected biller catalog service.">
+                  {serviceOptions.length ? (
+                    <select required value={form.serviceCode} onChange={set('serviceCode')}>
+                      {serviceOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                    </select>
+                  ) : (
+                    <input required value={form.serviceCode} onChange={set('serviceCode')} autoComplete="off" />
+                  )}
                 </Field>
                 <Field label="Bill reference" required hint="Meter, account or phone reference printed on the bill.">
                   <input required value={form.billReference} onChange={set('billReference')} placeholder="Enter bill reference" autoComplete="off" />

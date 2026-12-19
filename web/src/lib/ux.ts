@@ -77,3 +77,22 @@ export const nextBestAction = (available: unknown, held: unknown) => {
   }
   return { label: 'Pay a bill', to: '/app/pay', reason: 'Your wallet is ready. Preview the fee before PayLink holds the total.' };
 };
+
+type CatalogRecord = Record<string, unknown>;
+
+const catalogText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+
+/**
+ * The biller catalog nests each biller's services under `services`, with the
+ * fee-rule key in `service_type`. Read that shape first (preferring an active
+ * service), then fall back to flat shapes used by older catalog responses.
+ */
+export const catalogServiceCode = (row: CatalogRecord): string => {
+  const services = Array.isArray(row.services) ? row.services as CatalogRecord[] : [];
+  const ordered = [...services].sort((a, b) => Number(b.is_active === true || b.isActive === true) - Number(a.is_active === true || a.isActive === true));
+  for (const service of ordered) {
+    const code = catalogText(service.service_type ?? service.serviceType ?? service.serviceCode ?? service.code);
+    if (code) return code;
+  }
+  return catalogText(row.serviceCode ?? row.serviceType ?? row.defaultServiceCode);
+};

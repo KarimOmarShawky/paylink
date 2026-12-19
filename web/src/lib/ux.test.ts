@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canExecutePayment, navGroupsForRole, nextBestAction, paymentFingerprint, primaryNavForRole } from './ux';
+import { canExecutePayment, catalogServiceCode, navGroupsForRole, nextBestAction, paymentFingerprint, primaryNavForRole } from './ux';
 
 describe('information architecture', () => {
   it('keeps customer navigation to money tasks only', () => {
@@ -27,5 +27,19 @@ describe('payment safety', () => {
     expect(nextBestAction('0.00', '0.00').to).toBe('/app/wallet');
     expect(nextBestAction('500.00', '202.50').to).toBe('/app/activity');
     expect(nextBestAction('500.00', '0.00').to).toBe('/app/pay');
+  });
+});
+
+
+describe('biller catalog service mapping', () => {
+  it('reads the nested service_type returned by the live catalog', () => {
+    expect(catalogServiceCode({ code: 'ELECTROCO', services: [{ service_type: 'electricity', is_active: true }] })).toBe('electricity');
+    expect(catalogServiceCode({ code: 'AQUACO', services: [{ service_type: 'water', is_active: true }] })).toBe('water');
+    expect(catalogServiceCode({ code: 'TOPUPNET', services: [{ service_type: 'mobile_topup', is_active: true }] })).toBe('mobile_topup');
+  });
+
+  it('prefers an active nested service and still accepts flat catalog rows', () => {
+    expect(catalogServiceCode({ services: [{ service_type: 'old', is_active: false }, { service_type: 'electricity', is_active: true }] })).toBe('electricity');
+    expect(catalogServiceCode({ serviceType: 'water' })).toBe('water');
   });
 });
